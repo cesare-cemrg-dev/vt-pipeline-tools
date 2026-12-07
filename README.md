@@ -1,0 +1,27 @@
+# vt-pipeline-tools
+
+Helper scripts written while learning the cemrg-bivbuilder pipeline (Stanford VT data).
+Run them in the `cemrg-bivbuilder` conda env. Not yet part of any repo.
+
+| Script | When | What it does |
+|---|---|---|
+| `check_sax_flip.py ANATOMY_DIR [--min-gap 0.15] [--png out.png]` | before `segment` | Flips the SAX in memory and correlates both versions with the 2CH/4CH where they cross. Prints `flip_sax: true/false` (exit 0) when both views agree and the mean gap is at least `--min-gap`, else `CHECK BY EYE` (exit 2) plus an overlay picture. Stops with `INPUT ERROR` (exit 3) if a long axis is not one slice or is parallel to the SAX. Gaps seen (CH2/CH4, all `true`, all agree with Jose): 032d7 0.37/0.57, 032e1 0.50/0.30, 03295 0.32/0.25, 03339 0.45/0.29, 032a4 0.11/0.34, 03293 0.58/0.12. No `false` case tested yet. |
+| `check_lv_labels.py -r ROOT -p PID [--dry-run] [--png out.png]` | after `segment`, before `refine` | Finds which CardioForm label is the LV wall (touches background more) and which the blood pool; writes `<PID>/anatomy_labels.yaml` only when they differ from the project default. Never overwrites an existing patient file (exit 4). `CHECK BY EYE` (exit 2) + picture when the gap < 20 points. |
+| `close_chamber_gaps.py -r ROOT -p PID [--apply]` | after `check_lv_labels.py`, before `refine` | Per valve, measures the gap between ventricle blood pool and atrium/vessel (refine builds a valve only within valve_WT = 4 mm). Bridges gaps up to 10 mm (background / own wall -> ventricle blood; defaults --radius 12.5 --tol 4); reports missing structures and larger gaps. Dry run by default; `--apply` keeps the original as `_cardioform.nii.gz`. Tested on 032d7 raw CardioForm (mitral gap 5.3 mm): MV 694 voxels after refine (manual fix 595, Jose 899). |
+| `fix_thin_walls.py IN.nrrd OUT.nrrd --spacing 0.25 --min-wall 1.5` | after `smooth`, before `mesh` | Enforces a minimum wall thickness around the blood pools, fills background slits, removes specks, turns blood-pool slivers thinner than `--min-pool` (default 1.0 mm; e.g. the RV wedge tip at the septal insertion, 032a4: 3 tunnels and 8 mesh pinches) into wall, fills blood-pool islands and background bubbles. Keeps the NRRD header. |
+| `smooth_aligned.py -r ROOT -p PID [--force]` | instead of `bivbuilder-anatomy smooth` | PROTOTYPE. Same smooth step, but the refined seg is resampled onto world-aligned axes, so segsmooth reads the true voxel size (segtools takes diag(space directions) as spacing; for oblique scans the smoothing grid and mesh were anisotropic). No repo change. |
+| `thin_wall_seg.py SMOOTH.nrrd 0.36 1.0 1.5` | after `smooth` | Reports where a blood pool is within r mm of the outside or the other blood pool. |
+| `solid_topology.py SMOOTH.nrrd 1.5` | after the fix | Voxel topology of the wall: expect 1 piece, 2 enclosed cavities, 0 tunnels. |
+| `mesh_topo_check.py MESH.vtk [--tags ...]` | after `mesh` / `model` | Tet-mesh check: expect 3 closed surfaces, genus 0, 0 pinch vertices, 0 non-manifold edges. |
+| `wall_contacts.py HEART_MESH_BASENAME` | after `mesh` | On the heart mesh (native tags), finds vertices where a cavity touches the outside or the other cavity. |
+
+Labels assumed: native refine scheme (1 LV_BP, 2 LV_myo, 3 RV_BP, 103 RV_myo, 201-204 valves).
+
+## check_lge_flip.py
+Decides `flip_lge`. Puts the cine-based LV contours (refined seg) on every LGE slice, as-is and slice-reversed, and gives a blood-vs-wall contrast score for each. Trust the picture more than the score.
+`python check_lge_flip.py <ROOT>/<PID> out.png`
+
+## lge_offset.py
+Makes a PS (negative-valued) LGE safe for the cardioscar arm and restores `raw_lge` to scanner units. Run in the cemrg-bivbuilder env.
+- `python lge_offset.py shift "<scanner LGE>" <ROOT>/<PID>` after `segment`, before `align` (writes `lge/<PID>_lge.nii.gz` + `_lge_offset.json`; a MAG with min 0 gets offset 1, removed exactly by unshift).
+- `python lge_offset.py unshift <ROOT>/<PID>` after `apply`, before `zero` (lge arm only).
