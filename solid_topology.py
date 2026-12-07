@@ -23,3 +23,6 @@ r=int(round(T/2/sp)); ball=np.sum(np.indices((2*r+1,)*3)-r)**0 if False else (np
 thin=s & ~ndi.binary_opening(s,structure=ball)
 lab,k=ndi.label(thin,structure=np.ones((3,3,3)))
 print(f'thin wall (< {T} mm): {int(thin.sum())} voxels in {k} patches; largest patches: {sorted(map(int,ndi.sum(thin,lab,range(1,k+1))),reverse=True)[:5] if k else []}')
+ok=pieces==1 and len(voids)==2 and tunnels==0 and p6==pieces
+print('RESULT: '+('clean' if ok else 'NOT CLEAN'))
+sys.exit(0 if ok else 1)

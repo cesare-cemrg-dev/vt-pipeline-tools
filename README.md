@@ -1,7 +1,35 @@
 # vt-pipeline-tools
 
 Helper scripts written while learning the cemrg-bivbuilder pipeline (Stanford VT data).
-Run them in the `cemrg-bivbuilder` conda env. Not yet part of any repo.
+Run them in the `cemrg-bivbuilder` conda env. Repo: `cesare-cemrg-dev/vt-pipeline-tools` (private).
+
+## Arm 1 (anatomy) pipeline: run_anatomy.sh
+
+```
+run_anatomy.sh -r ROOT -p PID [--cine-dir DIR] [--from STEP] [--to STEP] [--min-wall 1.5]
+```
+
+Runs the anatomy arm for one patient, with the checks and fixes below between the bivbuilder steps.
+Needs `smooth.padding: 10` in `ROOT/config.yaml` (the script stops if it is below 5).
+
+| Step | What runs | Stops when |
+|---|---|---|
+| stage | `config init`; copies `<PID>_SAX/2CH/4CH.nii.gz` from `--cine-dir` | padding < 5, images missing |
+| flip | `check_sax_flip.py`, then `config set flip_sax` | CHECK BY EYE or INPUT ERROR |
+| segment | `bivbuilder-anatomy segment --force` (CardioForm) | no segmentation |
+| labels | `check_lv_labels.py` (writes the patient label file if needed) | CHECK BY EYE, patient file disagrees |
+| gaps | `close_chamber_gaps.py` (applies bridges; reports missing vessels) | a gap > 10 mm |
+| refine | `bivbuilder-anatomy refine --force`, `labels refined` | no valve at all |
+| smooth | `smooth_aligned.py` (axis-aligned, true spacing); keeps `_smooth_original.nrrd` | no output |
+| walls | `fix_thin_walls.py` + `solid_topology.py` | voxel topology not clean |
+| mesh | `bivbuilder-anatomy mesh --force` + `mesh_topo_check.py`; if not clean, walls + mesh again at 2.0 mm | still not clean (defects saved as `heart_mesh/<PID>_defects.vtk`) |
+| valves | missing valves removed from MODEL in a patient `mesh_labels.yaml` | |
+| model | `model --force`, `world --force`, `mesh_topo_check.py` | model not clean, world check failed |
+
+After a stop: fix the problem, then run again with `--from <step>`. Log: `<PID>/anatomy/pipeline_log.txt`; one line per step: `<PID>/anatomy/pipeline_summary.txt`.
+Needs pycemrg-image-analysis with the `relabel_image` fix (fork `main`, PR #1), else a case without Ao/PA gets wrong valve tags.
+
+## Single tools
 
 | Script | When | What it does |
 |---|---|---|
@@ -11,8 +39,8 @@ Run them in the `cemrg-bivbuilder` conda env. Not yet part of any repo.
 | `fix_thin_walls.py IN.nrrd OUT.nrrd --spacing 0.25 --min-wall 1.5` | after `smooth`, before `mesh` | Enforces a minimum wall thickness around the blood pools, fills background slits, removes specks, turns blood-pool slivers thinner than `--min-pool` (default 1.0 mm; e.g. the RV wedge tip at the septal insertion, 032a4: 3 tunnels and 8 mesh pinches) into wall, fills blood-pool islands and background bubbles. Keeps the NRRD header. |
 | `smooth_aligned.py -r ROOT -p PID [--force]` | instead of `bivbuilder-anatomy smooth` | PROTOTYPE. Same smooth step, but the refined seg is resampled onto world-aligned axes, so segsmooth reads the true voxel size (segtools takes diag(space directions) as spacing; for oblique scans the smoothing grid and mesh were anisotropic). No repo change. |
 | `thin_wall_seg.py SMOOTH.nrrd 0.36 1.0 1.5` | after `smooth` | Reports where a blood pool is within r mm of the outside or the other blood pool. |
-| `solid_topology.py SMOOTH.nrrd 1.5` | after the fix | Voxel topology of the wall: expect 1 piece, 2 enclosed cavities, 0 tunnels. |
-| `mesh_topo_check.py MESH.vtk [--tags ...]` | after `mesh` / `model` | Tet-mesh check: expect 3 closed surfaces, genus 0, 0 pinch vertices, 0 non-manifold edges. |
+| `solid_topology.py SMOOTH.nrrd 1.5` | after the fix | Voxel topology of the wall: expect 1 piece, 2 enclosed cavities, 0 tunnels. Exit 0 clean, 1 not. Assumes 0.25 mm voxels. |
+| `mesh_topo_check.py MESH.vtk [--tags ...] [--surfaces 3] [--save-defects f.vtk]` | after `mesh` / `model` | Tet-mesh check: expect 3 closed surfaces, genus 0, 0 pinch vertices, 0 non-manifold edges. Prints `RESULT: clean` (exit 0) or `NOT CLEAN` (exit 1). |
 | `wall_contacts.py HEART_MESH_BASENAME` | after `mesh` | On the heart mesh (native tags), finds vertices where a cavity touches the outside or the other cavity. |
 
 Labels assumed: native refine scheme (1 LV_BP, 2 LV_myo, 3 RV_BP, 103 RV_myo, 201-204 valves).

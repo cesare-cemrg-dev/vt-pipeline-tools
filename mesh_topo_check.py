@@ -66,6 +66,8 @@ def main():
     ap.add_argument("mesh")
     ap.add_argument("--tags", type=int, nargs="*", default=None)
     ap.add_argument("--tag-field", default="elemTag")
+    ap.add_argument("--surfaces", type=int, default=None,
+                    help="expected number of closed surfaces (3 for a biventricular solid)")
     ap.add_argument("--save-defects", help="write defect vertices as .vtk point cloud")
     a = ap.parse_args()
 
@@ -144,6 +146,7 @@ def main():
         dv.union(tri[0], tri[1]); dv.union(tri[1], tri[2])
     comp_of_tri = np.array([dv.find(t[0]) for t in bfaces])
     print("  surface components (vertex-connected):")
+    genus_ok = True
     for c in np.unique(comp_of_tri):
         F = bfaces[comp_of_tri == c]
         V = len(np.unique(F))
@@ -161,12 +164,19 @@ def main():
         chi = V - E + len(F)
         g = (2 - chi - b) / 2
         print(f"    V={V:7d} E={E:8d} F={len(F):8d} loops={b} chi={chi:5d} genus={g:g}")
+        genus_ok &= (g == 0 and b == 0)
 
     if a.save_defects and (pinch_v or len(nm_edges)):
         import pyvista as pv
         ids = np.unique(np.concatenate([np.array(pinch_v, int), nm_edges.ravel()]))
         pv.PolyData(pts[ids]).save(a.save_defects)
         print(f"  defects written: {a.save_defects} ({len(ids)} vertices)")
+
+    nsurf = len(np.unique(comp_of_tri))
+    clean = (ncomp == 1 and not pinch_v and not len(nm_edges) and not len(bd_edges)
+             and genus_ok and (a.surfaces is None or nsurf == a.surfaces))
+    print("  RESULT: " + ("clean" if clean else "NOT CLEAN"))
+    sys.exit(0 if clean else 1)
 
 
 if __name__ == "__main__":
