@@ -29,6 +29,18 @@ Needs `smooth.padding: 10` in `ROOT/config.yaml` (the script stops if it is belo
 After a stop: fix the problem, then run again with `--from <step>`. Log: `<PID>/anatomy/pipeline_log.txt`; one line per step: `<PID>/anatomy/pipeline_summary.txt`.
 Needs pycemrg-image-analysis with the `relabel_image` fix (fork `main`, PR #1), else a case without Ao/PA gets wrong valve tags.
 
+### Many patients
+
+```
+run_anatomy_batch.sh -r ROOT --cine-base DIR [-j 3] [--sync-to user@host:/path] [PID ...]
+anatomy_report.sh ROOT          # one line per patient: status, flip, missing valves, min wall, world check, stop reason
+sync_case.sh ROOT PID user@host:/path [--keep]
+```
+
+`--cine-base` holds one folder per patient (`<PID>/<PID>_SAX.nii.gz`, `_2CH`, `_4CH`). Each patient needs about 40 min and 1.5 GB.
+With `--sync-to`, every patient that finishes cleanly is copied to the remote folder, checked (checksum), and deleted locally except its log and summary. A stopped patient stays local, to fix and resume with `--from`.
+Do not edit `run_anatomy.sh` in place while a batch runs (bash reads the file as it goes); edit a copy and `mv` it over.
+
 ## Single tools
 
 | Script | When | What it does |
