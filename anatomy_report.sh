@@ -3,7 +3,7 @@
 # last step reached, stop reason (if any), flip, missing structures, min wall,
 # world check.  Usage: anatomy_report.sh ROOT
 ROOT=${1:?usage: anatomy_report.sh ROOT}
-printf '%-12s %-8s %-6s %-22s %-5s %-26s %s\n' PID status flip missing wall world stop_reason
+printf '%-12s %-12s %-6s %-10s %-5s %-18s %s\n' PID status flip missing wall world 'stop reason / warning'
 for f in "$ROOT"/*/anatomy/pipeline_summary.txt; do
   [ -f "$f" ] || continue
   pid=$(basename "$(dirname "$(dirname "$f")")")
@@ -21,5 +21,6 @@ for f in "$ROOT"/*/anatomy/pipeline_summary.txt; do
   miss=$(last valves | grep -oE '\b(MV|TV|AV|PV)\b' | tr '\n' ',' | sed 's/,$//')
   wall=$(last mesh | grep -oE '[0-9.]+ mm' | head -1 | tr -d ' mm')
   world=$(last model | grep -oE '\[heart\] [0-9.]+% \[model\] [0-9.]+%' | sed 's/\[heart\] /h /; s/ \[model\] / m /')
-  printf '%-12s %-8s %-6s %-22s %-5s %-26s %s\n' "$pid" "$status" "${flip:--}" "${miss:--}" "${wall:--}" "${world:--}" "${stop#*STOP: }"
+  warn=$(last gaps | grep -oE 'WARNING.*' | sed 's/ *$//')
+  printf '%-12s %-12s %-6s %-10s %-5s %-18s %s\n' "$pid" "$status" "${flip:--}" "${miss:--}" "${wall:--}" "${world:--}" "${stop:+${stop#*STOP: }}${warn}"
 done

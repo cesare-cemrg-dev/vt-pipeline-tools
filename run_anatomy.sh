@@ -123,12 +123,14 @@ fi
 if want gaps; then
   head_ "gaps (close_chamber_gaps)"
   out=$(python "$T/close_chamber_gaps.py" -r "$ROOT" -p "$PID" 2>&1 | q); echo "$out"
-  echo "$out" | grep -q "TOO FAR" && stop gaps "a chamber gap is larger than 10 mm: check by eye"
+  # a structure > 10 mm away cannot form a valve: same as missing (handled at the
+  # valves step); recorded as a warning, worth a look later
+  far=$(echo "$out" | grep "TOO FAR" | sed -E 's/^ *([a-z_]+) .*gap +([0-9.]+) mm.*/\1 \2 mm/' | tr '\n' ' ')
   if echo "$out" | grep -q "BRIDGE"; then
     python "$T/close_chamber_gaps.py" -r "$ROOT" -p "$PID" --apply 2>&1 | q | tail -2
   fi
   miss=$(echo "$out" | grep -oE "MISSING [A-Za-z_, ]+" | sed 's/; not repaired//' | tr '\n' ' ')
-  note gaps "$(echo "$out" | grep -c BRIDGE) bridged; ${miss:-no missing structures}"
+  note gaps "$(echo "$out" | grep -c BRIDGE) bridged; ${miss:-no missing structures}${far:+; WARNING too far (no valve): $far}"
 fi
 
 # ----------------------------------------------------------------- refine

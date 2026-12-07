@@ -16,12 +16,12 @@ Needs `smooth.padding: 10` in `ROOT/config.yaml` (the script stops if it is belo
 |---|---|---|
 | stage | `config init`; copies `<PID>_SAX/2CH/4CH.nii.gz` from `--cine-dir` | padding < 5, images missing |
 | flip | `check_sax_flip.py`, then `config set flip_sax` | CHECK BY EYE or INPUT ERROR |
-| segment | `bivbuilder-anatomy segment --force` (CardioForm) | no segmentation |
+| segment | `bivbuilder-anatomy segment --force` (CardioForm; full output in `anatomy/segment_output.txt`) | CardioForm fails (the stop gives the labels of its 2D segmentations, e.g. a 2CH view without atrium) |
 | labels | `check_lv_labels.py` (writes the patient label file if needed) | CHECK BY EYE, patient file disagrees |
-| gaps | `close_chamber_gaps.py` (applies bridges; reports missing vessels) | a gap > 10 mm |
+| gaps | `close_chamber_gaps.py` (applies bridges; reports missing vessels; a gap > 10 mm is a WARNING, no valve there) | |
 | refine | `bivbuilder-anatomy refine --force`, `labels refined` | no valve at all |
 | smooth | `smooth_aligned.py` (axis-aligned, true spacing); keeps `_smooth_original.nrrd` | no output |
-| walls | `fix_thin_walls.py` + `solid_topology.py` | voxel topology not clean |
+| walls | `fix_thin_walls.py` + `solid_topology.py`; if not clean, again at 2.0 mm | still not clean |
 | mesh | `bivbuilder-anatomy mesh --force` + `mesh_topo_check.py`; if not clean, walls + mesh again at 2.0 mm | still not clean (defects saved as `heart_mesh/<PID>_defects.vtk`) |
 | valves | missing valves removed from MODEL in a patient `mesh_labels.yaml` | |
 | model | `model --force`, `world --force`, `mesh_topo_check.py` | model not clean, world check failed |
