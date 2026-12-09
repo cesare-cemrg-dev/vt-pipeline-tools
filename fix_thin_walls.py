@@ -7,7 +7,12 @@ Labels (native refine scheme): 0 outside, 1 LV_BP, 2 LV_myo, 3 RV_BP, 103 RV_myo
 Repairs:
   * outside voxels closer than T mm to a blood pool -> label of the nearest wall voxel
     (wall grows outward, cavity volume kept);
-  * blood-pool voxels closer than T/2 mm to the other blood pool -> LV_myo (septum).
+  * blood-pool voxels closer than T/2 mm to the other blood pool -> LV_myo (septum);
+  * fins (--fin F mm, 0 = off): wall or valve tissue thinner than F that is not
+    held by a blood pool (e.g. the rim of RV wall at a valve ring) -> outside.
+    The mesher (0.8 mm) cannot fill such a fin with a layer of tets, and the two
+    sides then touch at one vertex (pinch). Found as: solid (all labels except
+    outside, pools included) minus its opening with a ball of diameter F.
 The NRRD header is copied unchanged (bivbuilder's frame step reads it).
 
 Usage: fix_thin_walls.py IN.nrrd OUT.nrrd [--min-wall 1.5] [--spacing 0.25]
@@ -74,6 +79,37 @@ def close_slits(a, sp, t):
         _, idx = edt(~wall, sp, return_indices=True)
         a[slit] = a[tuple(i[slit] for i in idx)]
     return a, {"background slits filled": int(slit.sum())}
+
+
+def remove_fins(a, sp, fin):
+    """Wall/valve voxels in parts of the solid thinner than `fin` mm -> outside."""
+    a = a.copy()
+    solid = a != OUT
+    r = max(1, int(round(fin / 2 / sp[0])))
+    ball = np.sum((np.indices((2 * r + 1,) * 3) - r) ** 2, 0) <= r * r
+    pad = r + 2
+    opened = ndi.binary_opening(np.pad(solid, pad), ball)[pad:-pad, pad:-pad, pad:-pad]
+    fins = solid & ~opened & ~np.isin(a, [LV_BP, RV_BP])
+    # keep a fin when removing it changes the topology of the wall (opens a tunnel,
+    # e.g. a thin membrane closing a loop, 032a7; or splits a piece off): the Euler
+    # number of the wall in a box around the fin must not change
+    from skimage.measure import euler_number
+    wall = ~np.isin(a, [OUT, LV_BP, RV_BP])
+    lab, n = ndi.label(fins, np.ones((3, 3, 3), bool))
+    kept = 0
+    for i, sl in enumerate(ndi.find_objects(lab), start=1):
+        box = tuple(slice(max(s.start - 2, 0), s.stop + 2) for s in sl)
+        w = np.pad(wall[box], 1)
+        f = np.pad(lab[box] == i, 1)
+        if euler_number(w, connectivity=3) != euler_number(w & ~f, connectivity=3):
+            fins[box] &= lab[box] != i
+            kept += 1
+    labs, cnt = np.unique(a[fins], return_counts=True)
+    a[fins] = OUT
+    out = {f"fin voxels {int(l)} -> outside": int(c) for l, c in zip(labs, cnt)}
+    out["fin pieces kept (topology)"] = kept
+    out["fin pieces removed"] = n - kept
+    return a, out
 
 
 def clean_specks_and_bubbles(a, sp, min_pool=1.0):
@@ -143,6 +179,8 @@ def main():
                     help="voxel size in mm (segsmooth NRRDs carry no usable spacing)")
     ap.add_argument("--min-pool", type=float, default=1.0,
                     help="blood-pool parts thinner than this (mm) become wall; 0 = off")
+    ap.add_argument("--fin", type=float, default=0.0,
+                    help="remove wall/valve fins thinner than this (mm) not held by a pool; 0 = off")
     ap.add_argument("--max-iter", type=int, default=3)
     a_ = ap.parse_args()
 
@@ -160,6 +198,9 @@ def main():
             break
     a, ch = close_slits(a, sp, t)
     print(f"  slits: {ch}")
+    if a_.fin > 0:
+        a, ch = remove_fins(a, sp, a_.fin)
+        print(f"  fins: {ch}")
     a, ch = clean_specks_and_bubbles(a, sp, a_.min_pool)
     print(f"  cleanup: {ch}\n          after: {violations(a, sp, t)}")
     a = a.astype(data.dtype)

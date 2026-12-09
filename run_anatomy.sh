@@ -8,13 +8,13 @@
 #   ROOT        project folder with config.yaml (smooth.padding should be 10)
 #   --cine-dir  folder with <PID>_SAX/_2CH/_4CH.nii.gz; copied to
 #               <ROOT>/<PID>/anatomy/CINE_image_SAX/CH2/CH4.nii.gz when those
-#               are not there yet
+#               are missing or differ
 #   --from/--to run only part of the steps (e.g. --from smooth after a fix)
 #   --min-wall  minimum wall in mm (true mm: smoothing is axis-aligned).
 #               If the voxel topology or the mesh is not clean, the walls
 #               step is repeated once with 2.0 mm.
 #
-# Steps: stage flip segment labels gaps refine smooth walls mesh valves model
+# Steps: stage flip segment labels gaps refine shell smooth walls mesh valves model
 #
 # The script stops (exit 1) when something needs a look, and says why. Then
 # fix it and continue with --from <step>. Every run appends to
@@ -22,7 +22,12 @@
 # to <ROOT>/<PID>/anatomy/pipeline_summary.txt.
 set -uo pipefail
 
-STEPS=(stage flip segment labels gaps refine smooth walls mesh valves model)
+# the cemrg-bivbuilder conda env (override with BIVBUILDER_ENV=/path/to/env)
+ENV_BIN="${BIVBUILDER_ENV:-/home/cc14/Libraries/anaconda3/envs/cemrg-bivbuilder}/bin"
+[ -x "$ENV_BIN/bivbuilder" ] && export PATH="$ENV_BIN:$PATH"
+command -v bivbuilder >/dev/null || { echo "bivbuilder not found: set BIVBUILDER_ENV"; exit 2; }
+
+STEPS=(stage flip segment labels gaps refine shell smooth walls mesh valves model)
 T="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT=""; PID=""; CINE=""; FROM=stage; TO=model; MINWALL=1.5
 while [ $# -gt 0 ]; do
@@ -63,9 +68,13 @@ if want stage; then
   [ -f "$ROOT/$PID/subject.yaml" ] || B bivbuilder config init | tail -1
   for v in SAX:SAX 2CH:CH2 4CH:CH4; do
     s=${v%%:*}; d=${v##*:}
-    if [ ! -f "$A/CINE_image_$d.nii.gz" ]; then
-      [ -n "$CINE" ] || stop stage "no $A/CINE_image_$d.nii.gz and no --cine-dir"
+    if [ -n "$CINE" ]; then
+      # --cine-dir wins: (re)copy when missing or different from the source
+      cmp -s "$CINE/${PID}_$s.nii.gz" "$A/CINE_image_$d.nii.gz" && continue
+      [ -f "$A/CINE_image_$d.nii.gz" ] && echo "  CINE_image_$d replaced by $CINE/${PID}_$s.nii.gz"
       cp "$CINE/${PID}_$s.nii.gz" "$A/CINE_image_$d.nii.gz" || stop stage "cannot copy ${PID}_$s.nii.gz"
+    else
+      [ -f "$A/CINE_image_$d.nii.gz" ] || stop stage "no $A/CINE_image_$d.nii.gz and no --cine-dir"
     fi
   done
   note stage "cine images in place, padding $pad"
@@ -113,7 +122,7 @@ fi
 if want labels; then
   head_ "labels (check_lv_labels)"
   python "$T/check_lv_labels.py" -r "$ROOT" -p "$PID" 2>&1 | q; rc=${PIPESTATUS[0]}
-  [ $rc -eq 2 ] && stop labels "CHECK BY EYE: see $A/check_lv_labels.png"
+  [ $rc -eq 2 ] && stop labels "CHECK BY EYE: see $A/check_lv_labels.png, then: check_lv_labels.py -r ROOT -p PID --bp <blood-pool label>; continue with --from labels"
   [ $rc -eq 4 ] && stop labels "patient anatomy_labels.yaml disagrees with the check"
   [ $rc -eq 0 ] || stop labels "check_lv_labels exit $rc"
   note labels "ok"
@@ -121,6 +130,9 @@ fi
 
 # ------------------------------------------------------------------- gaps
 if want gaps; then
+  # never go on with LV labels that were not decided (the project default may be swapped)
+  grep "^labels:" "$A/pipeline_summary.txt" 2>/dev/null | tail -1 | grep -q STOP &&
+    stop gaps "the labels step stopped for a check by eye and was not resolved: run check_lv_labels.py --bp, then --from labels"
   head_ "gaps (close_chamber_gaps)"
   out=$(python "$T/close_chamber_gaps.py" -r "$ROOT" -p "$PID" 2>&1 | q); echo "$out"
   # a structure > 10 mm away cannot form a valve: same as missing (handled at the
@@ -137,10 +149,28 @@ fi
 if want refine; then
   head_ refine
   B bivbuilder-anatomy refine --force | grep -iE "skipping|remap|done" | tail -5
+  rm -f "$A/${PID}_anatomy_refined_noshell.nii.gz"   # a new refine output replaces the old input of shell
   cnt=$(B bivbuilder labels refined | grep -E "^\s+(1|2|3|103|201|202|203|204):")
   echo "$cnt"
   echo "$cnt" | grep -qE "^\s+(201|202|203|204):" || stop refine "no valve at all in the refined seg"
   note refine "valves: $(echo "$cnt" | grep -oE '^\s+20[1-4]' | tr -d ' ' | tr '\n' ' ')"
+fi
+
+# ----------------------------------------------------------------- shell
+# close the wall around the pools and cut tunnels through the heart (shell_repair.py);
+# the refine output is kept as <PID>_anatomy_refined_noshell.nii.gz
+if want shell; then
+  head_ "shell (shell_repair: pools closed, tunnels cut or capped)"
+  R="$A/${PID}_anatomy_refined.nii.gz"; R0="$A/${PID}_anatomy_refined_noshell.nii.gz"
+  [ -f "$R0" ] || { [ -f "$R" ] && mv "$R" "$R0"; } || stop shell "no refined segmentation: run --from refine"
+  out=$(python "$T/shell_repair.py" "$R0" "$R" --sax "$A/CINE_image_SAX.nii.gz" 2>&1); echo "$out"
+  [ -f "$R" ] || stop shell "shell_repair failed"
+  fix=$(echo "$out" | grep '^repair:' | grep -oE "(cut|cap) \(.*" | sed 's/;.*//')
+  why=$(echo "$out" | grep -oE '[0-9]+% of the channel outside the SAX stack')
+  [ -n "$fix" ] && [ -n "$why" ] && fix="$fix (auto: $why)"
+  outside=$(echo "$out" | grep -oE 'outside SAX stack: [0-9.]+%')
+  warn=$(echo "$out" | grep -oE 'WARNING base reconstructed: [0-9]+% of the heart is outside the SAX stack')
+  note shell "$(echo "$out" | grep '^after:' | grep -oE 'tunnels=[0-9-]+'); ${outside:-outside SAX stack: ?}${fix:+; $fix}${warn:+; $warn}"
 fi
 
 # ----------------------------------------------------------------- smooth
@@ -153,11 +183,11 @@ if want smooth; then
 fi
 
 walls() {   # $1 = min wall in mm
-  head_ "walls (fix_thin_walls --min-wall $1 + solid_topology)"
+  head_ "walls (fix_thin_walls --min-wall $1 --fin ${FIN:-1.0} + solid_topology)"
   [ -f "$A/${PID}_anatomy_smooth_original.nrrd" ] || stop walls "no ${PID}_anatomy_smooth_original.nrrd: run --from smooth"
   res=$(B bivbuilder config get smooth.smooth_resolution | tail -1 | grep -oE '[0-9.]+$')
   python "$T/fix_thin_walls.py" "$A/${PID}_anatomy_smooth_original.nrrd" "$A/${PID}_anatomy_smooth.nrrd" \
-      --spacing "$res" --min-wall "$1" | grep -E "before|after|total|slits|cleanup"
+      --spacing "$res" --min-wall "$1" --fin "${FIN:-1.0}" | grep -E "before|after|total|slits|fins|cleanup"
   rm -f "${A:?}/${PID:?}_anatomy_smooth.inr"
   python "$T/solid_topology.py" "$A/${PID}_anatomy_smooth.nrrd" "$1" || return 1
   note walls "clean at min wall $1 mm"; WALL_USED=$1
@@ -165,6 +195,16 @@ walls() {   # $1 = min wall in mm
 mesh() {
   head_ "mesh + mesh_topo_check"
   B bivbuilder-anatomy mesh --force | grep -E "in-segmentation|failed|Error" | tail -2
+  PINCH=""
+  check_mesh && return 0
+  # tiny loose pieces (<= 2 tets) at pinch vertices -> tag of the next blood pool
+  local out; out=$(python "$T/fix_pinch_tets.py" "$A/heart_mesh/${PID}_heart_mesh" 2>&1); echo "$out"
+  local n; n=$(echo "$out" | grep -oE "changed: .*" | grep -oE ": [0-9]+" | grep -oE "[0-9]+" | paste -sd+ | bc)
+  [ -n "$n" ] && [ "$n" -gt 0 ] || return 1
+  PINCH="; $n pinch tet(s) re-tagged to blood pool"
+  check_mesh
+}
+check_mesh() {
   python "$T/mesh_topo_check.py" "$A/heart_mesh/${PID}_heart_mesh" --tags 2 103 201 202 203 204 \
       --surfaces 3 --save-defects "$A/heart_mesh/${PID}_defects.vtk"
 }
@@ -178,12 +218,12 @@ if want walls && ! walls "$MINWALL"; then
 fi
 if want mesh; then
   if mesh; then
-    note mesh "clean (min wall $WALL_USED mm)"
+    note mesh "clean (min wall $WALL_USED mm$PINCH)"
   elif awk "BEGIN{exit !($WALL_USED < 2.0)}"; then
     echo ">>> mesh not clean at min wall $MINWALL mm: repeating walls + mesh at 2.0 mm"
     walls 2.0 || stop walls "voxel topology not clean at min wall 2.0 mm"
     mesh || stop mesh "mesh not clean even at min wall 2.0 mm; defects in $A/heart_mesh/${PID}_defects.vtk"
-    note mesh "clean (min wall 2.0 mm, after retry)"
+    note mesh "clean (min wall 2.0 mm, after retry$PINCH)"
   else
     stop mesh "mesh not clean; defects in $A/heart_mesh/${PID}_defects.vtk"
   fi
