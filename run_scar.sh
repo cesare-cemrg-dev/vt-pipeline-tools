@@ -118,7 +118,10 @@ if want segment; then
   head_ "segment (VentriScar, on the scanner LGE)"
   cp "$SCANNER" "$D/lge/${PID}_lge.nii.gz"
   setflip false
-  B bivbuilder-scar segment --force | tail -3
+  rm -f "$D/lge/${PID}_lge_seg.nii.gz"   # a seg copied by stage must not pass the check
+  B bivbuilder-scar segment --force > "$D/scar/segment_output.txt"; rc=$?
+  tail -3 "$D/scar/segment_output.txt"
+  [ "$rc" -eq 0 ] || stop segment "VentriScar failed, exit $rc (see $D/scar/segment_output.txt)"
   [ -f "$D/lge/${PID}_lge_seg.nii.gz" ] || stop segment "no ${PID}_lge_seg.nii.gz"
   note segment "done"
 fi
