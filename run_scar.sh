@@ -1,0 +1,193 @@
+#!/usr/bin/env bash
+# Arm 2 (scar from LGE) of cemrg-bivbuilder for one patient whose arm 1
+# (anatomy) is finished and stored on the server.
+#
+# Usage: run_scar.sh -r ROOT -p PID [--lge REL] [--from STEP] [--to STEP] [--keep]
+#
+#   ROOT    local work folder with config.yaml (see "Config" below)
+#   --keep  sync step copies the results back but keeps the local folder
+#   --lge   LGE series to use instead of the session plan's, relative to
+#           SERVER_SRC (e.g. <PID>/<PID>-<SESSION>/SAX/raw/<file>.nii.gz)
+#
+# Steps: stage flip segment shift align mask prepare train apply unshift zero sync
+#   stage    copy the patient from SERVER_RUNS (no heart_mesh, no smooth images)
+#            and the scanner LGE named in the session plan from SERVER_SRC
+#   flip     check_lge_flip.py; flip_lge True goes on, False stops for an eye
+#            check (every flip_lge set by hand in this cohort so far is true)
+#   segment  VentriScar on the scanner LGE (flip_lge false while it runs)
+#   shift    lge_offset.py shift (PSIR safe), then flip_lge from the flip step
+#   mask     always without the blood pool (tested 2026-12-09: with it, the
+#            blood can set the intensity maximum and compress the wall values)
+#   unshift  raw_lge back to scanner units, before zero
+#   sync     lge/, scar/, subject.yaml, the aligned mesh and the logs go back to
+#            SERVER_RUNS/<PID>/; then the local folder is deleted
+#
+# Config (ROOT/config.yaml): cardioscar_dir = a local cardioscar env with
+# --deterministic, cardioscar.deterministic = true (repeatable GPU runs).
+# The script stops when either is missing.
+#
+# Stops (exit 1) when something needs a look, and says why; fix it and go on
+# with --from STEP. Log: <ROOT>/<PID>/scar/pipeline_log.txt, summary
+# <ROOT>/<PID>/scar/pipeline_summary.txt.
+set -uo pipefail
+
+ENV_BIN="${BIVBUILDER_ENV:-/home/cc14/Libraries/anaconda3/envs/cemrg-bivbuilder}/bin"
+[ -x "$ENV_BIN/bivbuilder" ] && export PATH="$ENV_BIN:$PATH"
+command -v bivbuilder >/dev/null || { echo "bivbuilder not found: set BIVBUILDER_ENV"; exit 2; }
+
+SERVER=${SCAR_SERVER:-ccorrad1@bioeng408-srv.dept.ic.ac.uk}
+PROJ=/data/cemrg-repo/2026/Corrado_Cesare/vt-scar-project
+SERVER_RUNS=${SCAR_SERVER_RUNS:-$PROJ/pipeline_runs/anatomy_2026-12-07}
+SERVER_SRC=${SCAR_SERVER_SRC:-$PROJ/complete/01_data_stanford}
+PLAN=session_plan_2026-12-08.csv          # in SERVER_RUNS
+
+STEPS=(stage flip segment shift align mask prepare train apply unshift zero sync)
+T="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT=""; PID=""; FROM=stage; TO=sync; KEEP=""; LGE_REL=""
+while [ $# -gt 0 ]; do
+  case $1 in
+    -r) ROOT=$2; shift 2;;
+    -p) PID=$2; shift 2;;
+    --from) FROM=$2; shift 2;;
+    --to) TO=$2; shift 2;;
+    --keep) KEEP=--keep; shift;;
+    --lge) LGE_REL=$2; shift 2;;
+    -h|--help) sed -n '2,31p' "$0"; exit 0;;
+    *) echo "unknown option $1"; exit 2;;
+  esac
+done
+[ -n "$ROOT" ] && [ -n "$PID" ] || { echo "need -r ROOT -p PID"; exit 2; }
+ROOT=$(cd "$ROOT" && pwd)
+D="$ROOT/$PID"; S="$D/scar"; mkdir -p "$S"
+LOG="$S/pipeline_log.txt"; SUM="$S/pipeline_summary.txt"
+SCANNER="$ROOT/lge_src/${PID}_lge_scanner.nii.gz"
+exec > >(tee -a "$LOG") 2>&1
+
+idx() { local i; for i in "${!STEPS[@]}"; do [ "${STEPS[$i]}" = "$1" ] && echo "$i"; done; }
+I_FROM=$(idx "$FROM"); I_TO=$(idx "$TO")
+[ -n "$I_FROM" ] && [ -n "$I_TO" ] || { echo "unknown step; steps: ${STEPS[*]}"; exit 2; }
+want() { local i; i=$(idx "$1"); [ "$i" -ge "$I_FROM" ] && [ "$i" -le "$I_TO" ]; }
+q() { grep -v '^\[cemrg_bivbuilder.config\]'; }
+B() { "$@" -r "$ROOT" -p "$PID" 2>&1 | q; return "${PIPESTATUS[0]}"; }
+note() { echo "$1: $2" >> "$SUM"; echo ">>> $1: $2"; }
+stop() { note "$1" "STOP: $2"; echo "!!! [$PID] stopped at '$1': $2"; echo "    fix it, then: $0 -r $ROOT -p $PID --from $1"; exit 1; }
+head_() { echo; echo "=== [$PID] $1   $(date '+%F %T')"; }
+setflip() { sed -i -E "s/^flip_lge: .*/flip_lge: $1/" "$D/subject.yaml"; grep -q "^flip_lge: $1" "$D/subject.yaml" || echo "flip_lge: $1" >> "$D/subject.yaml"; }
+cfg() { bivbuilder config get "$1" -r "$ROOT" 2>/dev/null | q | tail -1 | awk '{print $NF}'; }
+
+echo; echo "################ $PID  scar run $(date '+%F %T')  steps $FROM..$TO"
+
+# the arm needs the deterministic local cardioscar (see header)
+[ "$(cfg cardioscar.deterministic)" = "True" ] || [ "$(cfg cardioscar.deterministic)" = "true" ] ||
+  stop "$FROM" "config: set cardioscar.deterministic true (bivbuilder config set cardioscar.deterministic true -r ROOT)"
+[ -x "$(cfg cardioscar_dir)/cardioscar" ] ||
+  stop "$FROM" "config: cardioscar_dir does not hold a cardioscar binary"
+
+# ------------------------------------------------------------------ stage
+if want stage; then
+  head_ "stage (from $SERVER)"
+  rsync -a --exclude 'anatomy/heart_mesh/' --exclude '*.inr' --exclude '*_anatomy_smooth*.nrrd' \
+        --exclude 'scar/pipeline_*' "$SERVER:$SERVER_RUNS/$PID/" "$D/" || stop stage "cannot copy $PID from the server"
+  rel=$LGE_REL
+  [ -n "$rel" ] || rel=$(ssh -o BatchMode=yes "$SERVER" "python3 -c \"
+import csv,sys
+for r in csv.DictReader(open('$SERVER_RUNS/$PLAN')):
+    if r['subject_id']=='$PID': print(r['lge'])\"")
+  [ -n "$rel" ] || stop stage "no LGE for $PID in $PLAN"
+  mkdir -p "$ROOT/lge_src" "$D/lge"
+  rsync -a "$SERVER:$SERVER_SRC/$rel" "$SCANNER" || stop stage "cannot copy the LGE $rel"
+  cp "$SCANNER" "$D/lge/${PID}_lge.nii.gz"
+  note stage "LGE $(basename "$rel")${LGE_REL:+ (--lge, not the session plan)}"
+fi
+
+# ------------------------------------------------------------------- flip
+if want flip; then
+  head_ "flip (check_lge_flip)"
+  cp "$SCANNER" "$D/lge/${PID}_lge.nii.gz"         # the check reads the scanner image
+  out=$(python "$T/check_lge_flip.py" "$D" "$S/check_lge_flip.png" 2>&1); echo "$out"
+  sug=$(echo "$out" | sed -n 's/^-> suggested flip_lge: //p')
+  sc=$(echo "$out" | grep -oE "contrast = +[-0-9.na]+" | awk '{print $NF}' | paste -sd/)
+  [ -n "$sug" ] || stop flip "check_lge_flip failed"
+  [ "$sug" = "True" ] || stop flip "CHECK BY EYE: suggested flip_lge False (contrast False/True $sc); look at $S/check_lge_flip.png, then write flip_lge_decided: true|false into $D/subject.yaml and go on with --from segment"
+  sed -i '/^flip_lge_decided:/d' "$D/subject.yaml"; echo "flip_lge_decided: true" >> "$D/subject.yaml"
+  note flip "flip_lge true (contrast False/True $sc)"
+fi
+
+# ---------------------------------------------------------------- segment
+if want segment; then
+  head_ "segment (VentriScar, on the scanner LGE)"
+  cp "$SCANNER" "$D/lge/${PID}_lge.nii.gz"
+  setflip false
+  B bivbuilder-scar segment --force | tail -3
+  [ -f "$D/lge/${PID}_lge_seg.nii.gz" ] || stop segment "no ${PID}_lge_seg.nii.gz"
+  note segment "done"
+fi
+
+# ------------------------------------------------------------------ shift
+if want shift; then
+  head_ "shift (lge_offset) + flip_lge"
+  python "$T/lge_offset.py" shift --force "$SCANNER" "$D" || stop shift "lge_offset shift failed"
+  f=$(sed -n 's/^flip_lge_decided: //p' "$D/subject.yaml")
+  [ -n "$f" ] || stop shift "no flip_lge_decided in subject.yaml: run --from flip"
+  setflip "$f"
+  note shift "offset $(python -c "import json;print(json.load(open('$D/lge/${PID}_lge_offset.json'))['offset'])"); flip_lge $f"
+fi
+
+# ------------------------------------------------------------- align..zero
+run() {   # step, command...
+  local st=$1; shift
+  head_ "$st"
+  B "$@"; local rc=$?
+  [ "$rc" -eq 0 ] || stop "$st" "bivbuilder-scar $st exit $rc (see $LOG)"
+}
+if want align; then
+  run align bivbuilder-scar align
+  note align "$(grep -oE 'containment [0-9.]+%[^,]*|after translation: [0-9.]+%.*' "$LOG" | tail -2 | paste -sd' ')"
+fi
+if want mask; then
+  run mask bivbuilder-scar mask --force --no-include-bloodpool
+  note mask "no blood pool"
+fi
+if want prepare; then
+  run prepare bivbuilder-scar prepare --arm both --force
+  note prepare "$(grep -oE 'retained [0-9]+ nodes of [0-9]+ \([0-9.]+%\)' "$LOG" | tail -1)"
+fi
+if want train; then
+  t0=$(date +%s)
+  run train bivbuilder-scar train --arm both --force
+  grep -q '"deterministic": true' "$S/${PID}_scar_run.json" || stop train "run record does not say deterministic"
+  note train "both arms, deterministic GPU, $(( ($(date +%s) - t0) / 60 )) min"
+fi
+if want apply; then
+  run apply bivbuilder-scar apply --arm both --force
+  note apply "done"
+fi
+if want unshift; then
+  head_ unshift
+  python "$T/lge_offset.py" unshift "$D" || stop unshift "lge_offset unshift failed"
+  note unshift "done"
+fi
+if want zero; then
+  run zero bivbuilder-scar zero --arm both --force
+  note zero "done"
+fi
+
+# ------------------------------------------------------------------- sync
+if want sync; then
+  head_ "sync (to $SERVER:$SERVER_RUNS/$PID)"
+  files=(lge scar subject.yaml)
+  for f in anatomy/model/refined/${PID}_myo_world_aligned.vtk; do [ -f "$D/$f" ] && files+=("$f"); done
+  (cd "$D" && rsync -aR "${files[@]}" "$SERVER:$SERVER_RUNS/$PID/") || stop sync "rsync failed"
+  diff=$(cd "$D" && rsync -anRc --out-format='%n' "${files[@]}" "$SERVER:$SERVER_RUNS/$PID/" | grep -v '/$')
+  [ -z "$diff" ] || stop sync "copy differs: $diff"
+  rsync -a "$ROOT/config.yaml" "$SERVER:$SERVER_RUNS/config_scar.yaml"
+  note sync "lge/ scar/ subject.yaml aligned mesh -> server"
+  rsync -a "$SUM" "$LOG" "$SERVER:$SERVER_RUNS/$PID/scar/" 2>/dev/null
+  if [ -z "$KEEP" ]; then
+    mkdir -p "$ROOT/logs"; cp "$SUM" "$ROOT/logs/${PID}_summary.txt"; cp "$LOG" "$ROOT/logs/${PID}_log.txt"
+    rm -rf "${D:?}" "${SCANNER:?}"
+    echo "local $PID deleted (logs in $ROOT/logs)"
+  fi
+fi
+
+echo; echo "=== [$PID] finished steps $FROM..$TO"

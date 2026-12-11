@@ -42,6 +42,36 @@ sync_case.sh ROOT PID user@host:/path [--keep]
 With `--sync-to`, every patient that finishes cleanly is copied to the remote folder, checked (checksum), and deleted locally except its log and summary. A stopped patient stays local, to fix and resume with `--from`.
 Do not edit `run_anatomy.sh` in place while a batch runs (bash reads the file as it goes); edit a copy and `mv` it over.
 
+## Arm 2 (scar) pipeline: run_scar.sh
+
+```
+run_scar.sh -r ROOT -p PID [--lge REL] [--from STEP] [--to STEP] [--keep]
+run_scar_batch.sh -r ROOT -l LIST [-j 2]      # LIST: one "PID [LGE_REL]" per line
+```
+
+For a patient whose arm 1 is finished on the server (408-srv `pipeline_runs/anatomy_2026-12-07`).
+`ROOT/config.yaml` needs `cardioscar_dir` (a local cardioscar env with `--deterministic`, branch
+`deterministic` of the cardioscar fork) and `cardioscar.deterministic: true` (branch `deterministic` of
+the cemrg-bivbuilder fork); the script stops otherwise.
+
+| Step | What runs | Stops when |
+|---|---|---|
+| stage | copies the patient from the server (no heart mesh, no smooth images) and the LGE of the session plan (or `--lge`, relative to `complete/01_data_stanford`) | no LGE |
+| flip | `check_lge_flip.py` | suggested `flip_lge` False (check by eye; every hand-set value in the cohort is true) |
+| segment | `bivbuilder-scar segment` (VentriScar) on the scanner LGE, `flip_lge` false | no `_lge_seg` |
+| shift | `lge_offset.py shift` (PSIR safe), then `flip_lge` from the flip step | |
+| align, mask, prepare, train, apply | `bivbuilder-scar ... --arm both`; mask always `--no-include-bloodpool` | any non-zero exit; train: run record not deterministic |
+| unshift, zero | `lge_offset.py unshift`, `bivbuilder-scar zero` | |
+| sync | `lge/`, `scar/`, `subject.yaml`, aligned mesh, logs back to the server (checksum check); local folder deleted unless `--keep` | copy differs |
+
+Time per patient on the RTX A2000, deterministic: `lge` arm about 16 min, `seg` arm 1-2.5 min (early stop),
+about 19 min in all; 2 in parallel about 18 min each.
+Why deterministic: plain GPU training of the same case with the same seed gave per-node correlation of only
+about 0.93 between runs (`lge` arm; CUDA `scatter_add` uses atomics); deterministic runs repeat at 0.994.
+CPU and GPU runs still differ (about 0.88): the `lge` arm is sensitive to small numerical changes.
+Why no blood pool in the mask: with it, the blood can set the intensity maximum and compress the wall values
+(032e1: maximum 281 with, 218 without).
+
 ## Single tools
 
 | Script | When | What it does |
