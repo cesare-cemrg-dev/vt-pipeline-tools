@@ -144,7 +144,11 @@ run() {   # step, command...
   [ "$rc" -eq 0 ] || stop "$st" "bivbuilder-scar $st exit $rc (see $LOG)"
 }
 if want align; then
-  run align bivbuilder-scar align
+  # re-measure (a rerun may have a new seg); remove an old aligned mesh first:
+  # when align keeps the untranslated mesh it does not delete it, and the next
+  # steps would use it
+  rm -f "$D/anatomy/model/refined/${PID}_myo_world_aligned.vtk"
+  run align bivbuilder-scar align --force
   note align "$(grep -oE 'containment [0-9.]+%[^,]*|after translation: [0-9.]+%.*' "$LOG" | tail -2 | paste -sd' ')"
 fi
 if want mask; then
