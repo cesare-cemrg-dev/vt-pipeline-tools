@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# Both arms (anatomy, then scar) for a few patients, all on this machine:
+# no server, no sync. Made for "copy ~10 cases in, process, delete the sources".
+#
+# Usage: run_local_batch.sh -r ROOT -l LIST [--intake-only]
+#
+#   ROOT  work folder with config.yaml and config/ (copy them from an existing
+#         root; the tool paths must be this machine's; see Install_instructions.md)
+#   LIST  tab-separated, one patient per line ('#' = comment):
+#           PID <TAB> SAX <TAB> 2CH <TAB> 4CH [<TAB> LGE]
+#         paths to .nii.gz files (spaces in paths are fine; tabs are not).
+#         Without LGE only arm 1 runs.
+#   --intake-only  copy and check the inputs, then stop
+#
+# 1. intake: every input is copied into ROOT (cine -> <PID>/anatomy/CINE_image_*,
+#    LGE -> lge_src/<PID>_lge_scanner.nii.gz) and compared byte by byte.
+#    After "intake done" the source files are no longer needed: you can
+#    delete them. ROOT/intake.tsv records the source paths and md5 sums.
+# 2. per patient, one at a time: run_anatomy.sh, then (if it ends cleanly and
+#    there is an LGE) run_scar.sh --lge-file. An arm that already finished is
+#    skipped, so the same command resumes after a stop or a fix.
+#    Logs: ROOT/batch_logs/<PID>_arm1.txt, <PID>_arm2.txt.
+# 3. status table: one line per patient (ROOT/local_status.txt).
+#
+# A stopped patient does not stop the others. Fix it, then either run the
+# arm script with --from STEP (the stop message gives the command) or run
+# this batch again.
+set -uo pipefail
+T="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT=""; LIST=""; INTAKE_ONLY=""
+while [ $# -gt 0 ]; do
+  case $1 in
+    -r) ROOT=$2; shift 2;;
+    -l) LIST=$2; shift 2;;
+    --intake-only) INTAKE_ONLY=1; shift;;
+    -h|--help) sed -n '2,29p' "$0"; exit 0;;
+    *) echo "unknown option $1"; exit 2;;
+  esac
+done
+[ -n "$ROOT" ] && [ -f "$LIST" ] || { echo "need -r ROOT -l LIST"; exit 2; }
+ROOT=$(cd "$ROOT" && pwd)
+[ -f "$ROOT/config.yaml" ] && [ -d "$ROOT/config" ] ||
+  { echo "no $ROOT/config.yaml or config/: copy them from an existing root first"; exit 2; }
+mkdir -p "$ROOT/batch_logs" "$ROOT/lge_src"
+
+# ----------------------------------------------------------------- intake
+PIDS=(); HAS_LGE=(); bad=0
+copy() {   # src dst: copy unless identical, then compare
+  [ -f "$1" ] || { echo "  MISSING $1"; return 1; }
+  case $1 in *.nii.gz) ;; *) echo "  NOT .nii.gz: $1"; return 1;; esac
+  cmp -s "$1" "$2" || cp "$1" "$2" || return 1
+  cmp -s "$1" "$2" || { echo "  COPY DIFFERS: $2"; return 1; }
+}
+echo "$(date '+%F %T') intake from $LIST"
+while IFS=$'\t' read -r pid sax ch2 ch4 lge _; do
+  case $pid in ''|\#*) continue;; esac
+  A="$ROOT/$pid/anatomy"; mkdir -p "$A"; ok=1
+  copy "$sax" "$A/CINE_image_SAX.nii.gz" || ok=0
+  copy "$ch2" "$A/CINE_image_CH2.nii.gz" || ok=0
+  copy "$ch4" "$A/CINE_image_CH4.nii.gz" || ok=0
+  if [ -n "${lge:-}" ]; then copy "$lge" "$ROOT/lge_src/${pid}_lge_scanner.nii.gz" || ok=0; fi
+  if [ $ok -eq 1 ]; then
+    for f in "$sax" "$ch2" "$ch4" ${lge:+"$lge"}; do
+      printf '%s\t%s\t%s\t%s\n' "$(date '+%F %T')" "$pid" "$(md5sum < "$f" | cut -d' ' -f1)" "$f"
+    done >> "$ROOT/intake.tsv"
+    PIDS+=("$pid"); HAS_LGE+=("${lge:+1}")
+    echo "  $pid ok${lge:+ (with LGE)}"
+  else
+    echo "  $pid NOT taken in"; bad=$((bad + 1))
+  fi
+done < "$LIST"
+msg=""; [ $bad -gt 0 ] && msg=", $bad NOT taken in (see above)"
+echo "$(date '+%F %T') intake done: ${#PIDS[@]} patients copied and checked$msg"
+[ ${#PIDS[@]} -gt 0 ] && echo "  the source files of these patients are no longer needed"
+[ -n "$INTAKE_ONLY" ] && exit 0
+
+# ---------------------------------------------------------------- process
+arm1_done() { grep -q "^model: clean" "$ROOT/$1/anatomy/pipeline_summary.txt" 2>/dev/null &&
+              [ -f "$ROOT/$1/anatomy/model/refined/$1_myo_world.vtk" ]; }
+arm2_done() { tail -1 "$ROOT/$1/scar/pipeline_summary.txt" 2>/dev/null | grep -q "^zero: done"; }
+for i in "${!PIDS[@]}"; do
+  pid=${PIDS[$i]}
+  if arm1_done "$pid"; then
+    echo "$(date '+%F %T') $pid arm 1 already done"
+  else
+    echo "$(date '+%F %T') $pid arm 1 ..."
+    "$T/run_anatomy.sh" -r "$ROOT" -p "$pid" >> "$ROOT/batch_logs/${pid}_arm1.txt" 2>&1
+    echo "$(date '+%F %T') $pid arm 1 exit $?"
+  fi
+  arm1_done "$pid" || continue
+  [ -n "${HAS_LGE[$i]}" ] || continue
+  if arm2_done "$pid"; then
+    echo "$(date '+%F %T') $pid arm 2 already done"
+  else
+    echo "$(date '+%F %T') $pid arm 2 ..."
+    "$T/run_scar.sh" -r "$ROOT" -p "$pid" --lge-file "$ROOT/lge_src/${pid}_lge_scanner.nii.gz" \
+      >> "$ROOT/batch_logs/${pid}_arm2.txt" 2>&1
+    echo "$(date '+%F %T') $pid arm 2 exit $?"
+  fi
+done
+
+# ----------------------------------------------------------------- status
+last() { tail -1 "$1" 2>/dev/null | cut -c1-110; }
+{
+  printf '%s\t%s\t%s\n' PID "arm 1 (anatomy)" "arm 2 (scar)"
+  for i in "${!PIDS[@]}"; do
+    pid=${PIDS[$i]}
+    a1=$(arm1_done "$pid" && echo done || last "$ROOT/$pid/anatomy/pipeline_summary.txt")
+    if [ -z "${HAS_LGE[$i]}" ]; then a2="no LGE"
+    elif arm2_done "$pid"; then a2=done
+    elif [ -f "$ROOT/$pid/scar/pipeline_summary.txt" ]; then a2=$(last "$ROOT/$pid/scar/pipeline_summary.txt")
+    else a2="not run"; fi
+    printf '%s\t%s\t%s\n' "$pid" "${a1:-not run}" "$a2"
+  done
+} | tee "$ROOT/local_status.txt" | column -t -s $'\t'
+echo "status: $ROOT/local_status.txt"

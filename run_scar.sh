@@ -1,17 +1,22 @@
 #!/usr/bin/env bash
 # Arm 2 (scar from LGE) of cemrg-bivbuilder for one patient whose arm 1
-# (anatomy) is finished and stored on the server.
+# (anatomy) is finished, either stored on the server (server mode) or in
+# ROOT/<PID> (local mode, --lge-file).
 #
-# Usage: run_scar.sh -r ROOT -p PID [--lge REL] [--from STEP] [--to STEP] [--keep]
+# Usage: run_scar.sh -r ROOT -p PID [--lge REL | --lge-file FILE] [--from STEP] [--to STEP] [--keep]
 #
 #   ROOT    local work folder with config.yaml (see "Config" below)
 #   --keep  sync step copies the results back but keeps the local folder
 #   --lge   LGE series to use instead of the session plan's, relative to
 #           SERVER_SRC (e.g. <PID>/<PID>-<SESSION>/SAX/raw/<file>.nii.gz)
+#   --lge-file  LOCAL MODE: no server at all. The LGE is this local file, arm 1
+#           must be in ROOT/<PID>, and the run ends after zero (no sync; the
+#           results stay in ROOT/<PID>).
 #
 # Steps: stage flip segment shift align mask prepare train apply unshift zero sync
 #   stage    copy the patient from SERVER_RUNS (no heart_mesh, no smooth images)
-#            and the scanner LGE named in the session plan from SERVER_SRC
+#            and the scanner LGE named in the session plan from SERVER_SRC;
+#            local mode: copy --lge-file to ROOT/lge_src only
 #   flip     check_lge_flip.py; flip_lge True goes on, False stops for an eye
 #            check (every flip_lge set by hand in this cohort so far is true)
 #   segment  VentriScar on the scanner LGE (flip_lge false while it runs)
@@ -43,7 +48,7 @@ PLAN=session_plan_2026-12-08.csv          # in SERVER_RUNS
 
 STEPS=(stage flip segment shift align mask prepare train apply unshift zero sync)
 T="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT=""; PID=""; FROM=stage; TO=sync; KEEP=""; LGE_REL=""
+ROOT=""; PID=""; FROM=stage; TO=""; KEEP=""; LGE_REL=""; LGE_FILE=""
 while [ $# -gt 0 ]; do
   case $1 in
     -r) ROOT=$2; shift 2;;
@@ -52,11 +57,14 @@ while [ $# -gt 0 ]; do
     --to) TO=$2; shift 2;;
     --keep) KEEP=--keep; shift;;
     --lge) LGE_REL=$2; shift 2;;
-    -h|--help) sed -n '2,31p' "$0"; exit 0;;
+    --lge-file) LGE_FILE=$(realpath "$2"); shift 2;;
+    -h|--help) sed -n '2,36p' "$0"; exit 0;;
     *) echo "unknown option $1"; exit 2;;
   esac
 done
 [ -n "$ROOT" ] && [ -n "$PID" ] || { echo "need -r ROOT -p PID"; exit 2; }
+[ -n "$LGE_FILE" ] && [ -n "$LGE_REL" ] && { echo "use --lge or --lge-file, not both"; exit 2; }
+[ -n "$TO" ] || { [ -n "$LGE_FILE" ] && TO=zero || TO=sync; }
 ROOT=$(cd "$ROOT" && pwd)
 D="$ROOT/$PID"; S="$D/scar"; mkdir -p "$S"
 LOG="$S/pipeline_log.txt"; SUM="$S/pipeline_summary.txt"
@@ -84,7 +92,15 @@ echo; echo "################ $PID  scar run $(date '+%F %T')  steps $FROM..$TO"
   stop "$FROM" "config: cardioscar_dir does not hold a cardioscar binary"
 
 # ------------------------------------------------------------------ stage
-if want stage; then
+if want stage && [ -n "$LGE_FILE" ]; then
+  head_ "stage (local: $LGE_FILE)"
+  [ -f "$D/anatomy/model/refined/${PID}_myo_world.vtk" ] || stop stage "no arm 1 result in $D (anatomy/model/refined/${PID}_myo_world.vtk): run run_anatomy.sh first"
+  [ -f "$LGE_FILE" ] || stop stage "no LGE file $LGE_FILE"
+  mkdir -p "$ROOT/lge_src" "$D/lge"
+  [ "$LGE_FILE" = "$(realpath -m "$SCANNER")" ] || cp "$LGE_FILE" "$SCANNER" || stop stage "cannot copy $LGE_FILE"
+  cp "$SCANNER" "$D/lge/${PID}_lge.nii.gz"
+  note stage "LGE $(basename "$LGE_FILE") (local)"
+elif want stage; then
   head_ "stage (from $SERVER)"
   rsync -a --exclude 'anatomy/heart_mesh/' --exclude '*.inr' --exclude '*_anatomy_smooth*.nrrd' \
         --exclude 'scar/pipeline_*' "$SERVER:$SERVER_RUNS/$PID/" "$D/" || stop stage "cannot copy $PID from the server"
@@ -180,6 +196,9 @@ if want zero; then
 fi
 
 # ------------------------------------------------------------------- sync
+if want sync && [ -n "$LGE_FILE" ]; then
+  stop sync "local mode (--lge-file) has no sync: the results stay in $D"
+fi
 if want sync; then
   head_ "sync (to $SERVER:$SERVER_RUNS/$PID)"
   files=(lge scar subject.yaml)
