@@ -27,6 +27,10 @@ ENV_BIN="${BIVBUILDER_ENV:-/home/cc14/Libraries/anaconda3/envs/cemrg-bivbuilder}
 [ -x "$ENV_BIN/bivbuilder" ] && export PATH="$ENV_BIN:$PATH"
 command -v bivbuilder >/dev/null || { echo "bivbuilder not found: set BIVBUILDER_ENV"; exit 2; }
 
+# smoothing loop on the GPU (segtools + torch); without torch or a GPU segtools
+# warns and uses the CPU, same result. SEGTOOLS_SMOOTH_DEVICE=cpu forces the CPU.
+export SEGTOOLS_SMOOTH_DEVICE=${SEGTOOLS_SMOOTH_DEVICE:-cuda}
+
 STEPS=(stage flip segment labels gaps refine shell smooth walls mesh valves model)
 T="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT=""; PID=""; CINE=""; FROM=stage; TO=model; MINWALL=1.5
@@ -176,7 +180,7 @@ fi
 # ----------------------------------------------------------------- smooth
 if want smooth; then
   head_ "smooth (smooth_aligned: axis-aligned, true spacing)"
-  python "$T/smooth_aligned.py" -r "$ROOT" -p "$PID" --force 2>&1 | q | grep -E "aligned|believed|done|Error"
+  python "$T/smooth_aligned.py" -r "$ROOT" -p "$PID" --force 2>&1 | q | grep -E "aligned|believed|done|Error|Warning"
   [ -f "$A/${PID}_anatomy_smooth.nrrd" ] || stop smooth "no smooth output"
   cp "$A/${PID}_anatomy_smooth.nrrd" "$A/${PID}_anatomy_smooth_original.nrrd"
   note smooth "done"
