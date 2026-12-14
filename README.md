@@ -21,7 +21,7 @@ Needs `smooth.padding: 10` in `ROOT/config.yaml` (the script stops if it is belo
 | gaps | `close_chamber_gaps.py` (applies bridges; reports missing vessels; a gap > 10 mm is a WARNING, no valve there) | |
 | refine | `bivbuilder-anatomy refine --force`, `labels refined` | no valve at all |
 | shell | `shell_repair.py` on the refined seg (tunnels cut, or capped where the base is outside the SAX stack; warns "base reconstructed" when >= 3 % of the heart is outside the stack); keeps `_refined_noshell.nii.gz` | no refined seg / repair failed |
-| smooth | `smooth_aligned.py` (axis-aligned, true spacing); keeps `_smooth_original.nrrd` | no output |
+| smooth | `smooth_aligned.py` (axis-aligned, true spacing); keeps `_smooth_original.nrrd`. Runs the segsmooth loop on the GPU (`SEGTOOLS_SMOOTH_DEVICE=cuda`, set by the script; needs torch in the segtools venv, else a `Warning` and the CPU, same result; `SEGTOOLS_SMOOTH_DEVICE=cpu` forces the CPU) | no output |
 | walls | `fix_thin_walls.py --fin 1.0` + `solid_topology.py`; if not clean, again at 2.0 mm (`FIN=0` turns fin removal off) | still not clean |
 | mesh | `bivbuilder-anatomy mesh --force` + `mesh_topo_check.py`; if not clean, `fix_pinch_tets.py` (loose pieces of <= 2 tets at pinch vertices) and check again; then, if still not clean, walls + mesh again at 2.0 mm. The summary says how many tets were re-tagged | still not clean (defects saved as `heart_mesh/<PID>_defects.vtk`) |
 | valves | missing valves removed from MODEL in a patient `mesh_labels.yaml` | |
@@ -45,7 +45,7 @@ Do not edit `run_anatomy.sh` in place while a batch runs (bash reads the file as
 ## Arm 2 (scar) pipeline: run_scar.sh
 
 ```
-run_scar.sh -r ROOT -p PID [--lge REL] [--from STEP] [--to STEP] [--keep]
+run_scar.sh -r ROOT -p PID [--lge REL | --lge-file FILE] [--from STEP] [--to STEP] [--keep]
 run_scar_batch.sh -r ROOT -l LIST [-j 2]      # LIST: one "PID [LGE_REL]" per line
 ```
 
@@ -64,13 +64,39 @@ the cemrg-bivbuilder fork); the script stops otherwise.
 | unshift, zero | `lge_offset.py unshift`, `bivbuilder-scar zero` | |
 | sync | `lge/`, `scar/`, `subject.yaml`, aligned mesh, logs back to the server (checksum check); local folder deleted unless `--keep` | copy differs |
 
-Time per patient on the RTX A2000, deterministic: `lge` arm about 16 min, `seg` arm 1-2.5 min (early stop),
-about 19 min in all; 2 in parallel about 18 min each.
+Time per patient on the RTX A2000, deterministic (batch of 2026-12-11): `lge` arm about 16 min, `seg` arm
+1-2.5 min (early stop), about 19 min in all; 2 in parallel about 18 min each. Since cardioscar `aef9c54`
+(CUDA graphs, same weights bitwise) training is about 2x faster; `CARDIOSCAR_CUDA_GRAPHS=0` turns it off.
 Why deterministic: plain GPU training of the same case with the same seed gave per-node correlation of only
 about 0.93 between runs (`lge` arm; CUDA `scatter_add` uses atomics); deterministic runs repeat at 0.994.
 CPU and GPU runs still differ (about 0.88): the `lge` arm is sensitive to small numerical changes.
 Why no blood pool in the mask: with it, the blood can set the intensity maximum and compress the wall values
 (032e1: maximum 281 with, 218 without).
+
+## Both arms on one machine (local mode): run_local_batch.sh
+
+For data that must stay on one machine (e.g. a laptop): no server, no sync.
+
+```
+run_local_batch.sh -r ROOT -l LIST [--intake-only] [--serial]
+```
+
+- `ROOT`: work folder with `config.yaml` and `config/` (copy them from an existing root, then set this
+  machine's tool paths with `bivbuilder config set -r ROOT segtools_dir|m3d_dir|meshtool_dir|cardioscar_dir ...`
+  and check with `bivbuilder config validate -r ROOT`).
+- `LIST`: tab-separated, one patient per line, `PID  SAX  2CH  4CH  [LGE]` (paths to `.nii.gz`; spaces in
+  paths are fine, tabs are not; `#` = comment). Without LGE only arm 1 runs.
+- Intake: every input is copied into ROOT (cine -> `<PID>/anatomy/CINE_image_*`, LGE ->
+  `lge_src/<PID>_lge_scanner.nii.gz`) and compared byte by byte; `ROOT/intake.tsv` keeps the source paths
+  and md5 sums. After `intake done` the source files are no longer needed and can be deleted.
+  `--intake-only` stops there.
+- Then per patient: `run_anatomy.sh`, then `run_scar.sh --lge-file` in the background while arm 1 of the next
+  patient runs (one arm 2 at a time; `--serial`: one arm at a time). An arm that already finished is skipped,
+  so the same command resumes after a stop or a fix. A stopped patient does not stop the others.
+- Logs: `ROOT/batch_logs/<PID>_arm1.txt`, `_arm2.txt`; status table: `ROOT/local_status.txt`.
+
+Laptop test (RTX 3070, 4 cores, 15 GB; 03295 + 032e1, both arms, 2026-12-14): 37 min in all
+(03295 arm 1 14.9 min, arm 2 8.7 min; 032e1 arm 1 11.6 min, arm 2 10.8 min); largest process 3.2 GB.
 
 ## Single tools
 
