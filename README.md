@@ -62,6 +62,7 @@ the cemrg-bivbuilder fork); the script stops otherwise.
 | shift | `lge_offset.py shift` (PSIR safe), then `flip_lge` from the flip step | |
 | align, mask, prepare, train, apply | `bivbuilder-scar ... --arm both`; mask always `--no-include-bloodpool` | any non-zero exit; train: run record not deterministic |
 | unshift, zero | `lge_offset.py unshift`, `bivbuilder-scar zero` | |
+| lvonly | `lvonly.py`: `scar/<PID>_myo_scar_lge_masked_lvonly.vtk` = the lge `_lvfield.vtk` with only elemTag 1 (LV) and 2 (RV); valve elements (tags 3-6) removed. Same as ParaView Threshold on elemTag 1..2 (identical on AJR5d03319) | output missing |
 | sync | `lge/`, `scar/`, `subject.yaml`, aligned mesh, logs back to the server (checksum check); local folder deleted unless `--keep` | copy differs |
 
 Time per patient on the RTX A2000, deterministic (batch of 2026-12-11): `lge` arm about 16 min, `seg` arm

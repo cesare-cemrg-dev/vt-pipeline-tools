@@ -10,10 +10,10 @@
 #   --lge   LGE series to use instead of the session plan's, relative to
 #           SERVER_SRC (e.g. <PID>/<PID>-<SESSION>/SAX/raw/<file>.nii.gz)
 #   --lge-file  LOCAL MODE: no server at all. The LGE is this local file, arm 1
-#           must be in ROOT/<PID>, and the run ends after zero (no sync; the
+#           must be in ROOT/<PID>, and the run ends after lvonly (no sync; the
 #           results stay in ROOT/<PID>).
 #
-# Steps: stage flip segment shift align mask prepare train apply unshift zero sync
+# Steps: stage flip segment shift align mask prepare train apply unshift zero lvonly sync
 #   stage    copy the patient from SERVER_RUNS (no heart_mesh, no smooth images)
 #            and the scanner LGE named in the session plan from SERVER_SRC;
 #            local mode: copy --lge-file to ROOT/lge_src only
@@ -24,6 +24,9 @@
 #   mask     always without the blood pool (tested 2026-12-09: with it, the
 #            blood can set the intensity maximum and compress the wall values)
 #   unshift  raw_lge back to scanner units, before zero
+#   lvonly   lvonly.py: scar/<PID>_myo_scar_lge_masked_lvonly.vtk = the lge
+#            _lvfield.vtk with only elemTag 1 (LV) and 2 (RV); valve elements
+#            (tags 3-6) removed (same as ParaView Threshold on elemTag 1..2)
 #   sync     lge/, scar/, subject.yaml, the aligned mesh and the logs go back to
 #            SERVER_RUNS/<PID>/; then the local folder is deleted
 #
@@ -46,7 +49,7 @@ SERVER_RUNS=${SCAR_SERVER_RUNS:-$PROJ/pipeline_runs/anatomy_2026-12-07}
 SERVER_SRC=${SCAR_SERVER_SRC:-$PROJ/complete/01_data_stanford}
 PLAN=session_plan_2026-12-08.csv          # in SERVER_RUNS
 
-STEPS=(stage flip segment shift align mask prepare train apply unshift zero sync)
+STEPS=(stage flip segment shift align mask prepare train apply unshift zero lvonly sync)
 T="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT=""; PID=""; FROM=stage; TO=""; KEEP=""; LGE_REL=""; LGE_FILE=""
 while [ $# -gt 0 ]; do
@@ -64,7 +67,7 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$ROOT" ] && [ -n "$PID" ] || { echo "need -r ROOT -p PID"; exit 2; }
 [ -n "$LGE_FILE" ] && [ -n "$LGE_REL" ] && { echo "use --lge or --lge-file, not both"; exit 2; }
-[ -n "$TO" ] || { [ -n "$LGE_FILE" ] && TO=zero || TO=sync; }
+[ -n "$TO" ] || { [ -n "$LGE_FILE" ] && TO=lvonly || TO=sync; }
 ROOT=$(cd "$ROOT" && pwd)
 D="$ROOT/$PID"; S="$D/scar"; mkdir -p "$S"
 LOG="$S/pipeline_log.txt"; SUM="$S/pipeline_summary.txt"
@@ -193,6 +196,12 @@ fi
 if want zero; then
   run zero bivbuilder-scar zero --arm both --force
   note zero "done"
+fi
+if want lvonly; then
+  head_ "lvonly (valve elements removed, lge result)"
+  out=$(python "$T/lvonly.py" "$D" --force 2>&1); echo "$out"
+  [ -f "$S/${PID}_myo_scar_lge_masked_lvonly.vtk" ] || stop lvonly "lvonly.py failed"
+  note lvonly "$(echo "$out" | grep -oE 'kept [0-9]+/[0-9]+ elements.*removed tags [^-]*' | sed 's/ *$//')"
 fi
 
 # ------------------------------------------------------------------- sync

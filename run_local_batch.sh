@@ -81,7 +81,7 @@ echo "$(date '+%F %T') intake done: ${#PIDS[@]} patients copied and checked$msg"
 # ---------------------------------------------------------------- process
 arm1_done() { grep -q "^model: clean" "$ROOT/$1/anatomy/pipeline_summary.txt" 2>/dev/null &&
               [ -f "$ROOT/$1/anatomy/model/refined/$1_myo_world.vtk" ]; }
-arm2_done() { tail -1 "$ROOT/$1/scar/pipeline_summary.txt" 2>/dev/null | grep -q "^zero: done"; }
+arm2_done() { tail -1 "$ROOT/$1/scar/pipeline_summary.txt" 2>/dev/null | grep -q "^lvonly: kept"; }
 run_arm2() {   # pid: arm 2, with start and end lines in the batch output
   echo "$(date '+%F %T') $1 arm 2 ..."
   "$T/run_scar.sh" -r "$ROOT" -p "$1" --lge-file "$ROOT/lge_src/${1}_lge_scanner.nii.gz" \
