@@ -2,7 +2,7 @@
 # Both arms (anatomy, then scar) for a few patients, all on this machine:
 # no server, no sync. Made for "copy ~10 cases in, process, delete the sources".
 #
-# Usage: run_local_batch.sh -r ROOT -l LIST [--intake-only]
+# Usage: run_local_batch.sh -r ROOT -l LIST [--intake-only] [--serial]
 #
 #   ROOT  work folder with config.yaml and config/ (copy them from an existing
 #         root; the tool paths must be this machine's; see Install_instructions.md)
@@ -11,13 +11,16 @@
 #         paths to .nii.gz files (spaces in paths are fine; tabs are not).
 #         Without LGE only arm 1 runs.
 #   --intake-only  copy and check the inputs, then stop
+#   --serial       one arm at a time (default: arm 2 of a patient runs while
+#                  arm 1 of the next patient runs)
 #
 # 1. intake: every input is copied into ROOT (cine -> <PID>/anatomy/CINE_image_*,
 #    LGE -> lge_src/<PID>_lge_scanner.nii.gz) and compared byte by byte.
 #    After "intake done" the source files are no longer needed: you can
 #    delete them. ROOT/intake.tsv records the source paths and md5 sums.
-# 2. per patient, one at a time: run_anatomy.sh, then (if it ends cleanly and
-#    there is an LGE) run_scar.sh --lge-file. An arm that already finished is
+# 2. per patient: run_anatomy.sh, then (if it ends cleanly and there is an
+#    LGE) run_scar.sh --lge-file, in the background while arm 1 of the next
+#    patient runs (one arm 2 at a time). An arm that already finished is
 #    skipped, so the same command resumes after a stop or a fix.
 #    Logs: ROOT/batch_logs/<PID>_arm1.txt, <PID>_arm2.txt.
 # 3. status table: one line per patient (ROOT/local_status.txt).
@@ -27,13 +30,14 @@
 # this batch again.
 set -uo pipefail
 T="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT=""; LIST=""; INTAKE_ONLY=""
+ROOT=""; LIST=""; INTAKE_ONLY=""; SERIAL=""
 while [ $# -gt 0 ]; do
   case $1 in
     -r) ROOT=$2; shift 2;;
     -l) LIST=$2; shift 2;;
     --intake-only) INTAKE_ONLY=1; shift;;
-    -h|--help) sed -n '2,29p' "$0"; exit 0;;
+    --serial) SERIAL=1; shift;;
+    -h|--help) sed -n '2,30p' "$0"; exit 0;;
     *) echo "unknown option $1"; exit 2;;
   esac
 done
@@ -78,6 +82,16 @@ echo "$(date '+%F %T') intake done: ${#PIDS[@]} patients copied and checked$msg"
 arm1_done() { grep -q "^model: clean" "$ROOT/$1/anatomy/pipeline_summary.txt" 2>/dev/null &&
               [ -f "$ROOT/$1/anatomy/model/refined/$1_myo_world.vtk" ]; }
 arm2_done() { tail -1 "$ROOT/$1/scar/pipeline_summary.txt" 2>/dev/null | grep -q "^zero: done"; }
+run_arm2() {   # pid: arm 2, with start and end lines in the batch output
+  echo "$(date '+%F %T') $1 arm 2 ..."
+  "$T/run_scar.sh" -r "$ROOT" -p "$1" --lge-file "$ROOT/lge_src/${1}_lge_scanner.nii.gz" \
+    >> "$ROOT/batch_logs/${1}_arm2.txt" 2>&1
+  echo "$(date '+%F %T') $1 arm 2 exit $?"
+}
+# Arm 2 of a patient runs in the background while arm 1 of the next patient
+# runs (arm 1 is mostly one CPU core, arm 2 mostly the GPU), one arm 2 at a
+# time. --serial: one arm at a time.
+A2PID=""
 for i in "${!PIDS[@]}"; do
   pid=${PIDS[$i]}
   if arm1_done "$pid"; then
@@ -90,14 +104,12 @@ for i in "${!PIDS[@]}"; do
   arm1_done "$pid" || continue
   [ -n "${HAS_LGE[$i]}" ] || continue
   if arm2_done "$pid"; then
-    echo "$(date '+%F %T') $pid arm 2 already done"
-  else
-    echo "$(date '+%F %T') $pid arm 2 ..."
-    "$T/run_scar.sh" -r "$ROOT" -p "$pid" --lge-file "$ROOT/lge_src/${pid}_lge_scanner.nii.gz" \
-      >> "$ROOT/batch_logs/${pid}_arm2.txt" 2>&1
-    echo "$(date '+%F %T') $pid arm 2 exit $?"
+    echo "$(date '+%F %T') $pid arm 2 already done"; continue
   fi
+  [ -n "$A2PID" ] && wait "$A2PID"            # one arm 2 at a time
+  if [ -n "$SERIAL" ]; then run_arm2 "$pid"; else run_arm2 "$pid" & A2PID=$!; fi
 done
+[ -n "$A2PID" ] && wait "$A2PID"
 
 # ----------------------------------------------------------------- status
 last() { tail -1 "$1" 2>/dev/null | cut -c1-110; }
