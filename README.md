@@ -65,12 +65,12 @@ the cemrg-bivbuilder fork); the script stops otherwise.
 | lvonly | `lvonly.py`: `scar/<PID>_myo_scar_lge_masked_lvonly.vtk` = the lge `_lvfield.vtk` with only elemTag 1 (LV) and 2 (RV); valve elements (tags 3-6) removed. Same as ParaView Threshold on elemTag 1..2 (identical on AJR5d03319) | output missing |
 | sync | `lge/`, `scar/`, `subject.yaml`, aligned mesh, logs back to the server (checksum check); local folder deleted unless `--keep` | copy differs |
 
-Time per patient on the RTX A2000, deterministic (batch of 2026-12-11): `lge` arm about 16 min, `seg` arm
+Time per patient on the RTX A2000, deterministic (batch of 2026-12-11): `lge` model about 16 min, `seg` model
 1-2.5 min (early stop), about 19 min in all; 2 in parallel about 18 min each. Since cardioscar `aef9c54`
 (CUDA graphs, same weights bitwise) training is about 2x faster; `CARDIOSCAR_CUDA_GRAPHS=0` turns it off.
 Why deterministic: plain GPU training of the same case with the same seed gave per-node correlation of only
-about 0.93 between runs (`lge` arm; CUDA `scatter_add` uses atomics); deterministic runs repeat at 0.994.
-CPU and GPU runs still differ (about 0.88): the `lge` arm is sensitive to small numerical changes.
+about 0.93 between runs (`lge` result; CUDA `scatter_add` uses atomics); deterministic runs repeat at 0.994.
+CPU and GPU runs still differ (about 0.88): the `lge` result is sensitive to small numerical changes.
 Why no blood pool in the mask: with it, the blood can set the intensity maximum and compress the wall values
 (032e1: maximum 281 with, 218 without).
 
@@ -136,4 +136,4 @@ Decides `flip_lge`. Puts the cine-based LV contours (refined seg) on every LGE s
 ## lge_offset.py
 Makes a PS (negative-valued) LGE safe for the cardioscar arm and restores `raw_lge` to scanner units. Run in the cemrg-bivbuilder env.
 - `python lge_offset.py shift "<scanner LGE>" <ROOT>/<PID>` after `segment`, before `align` (writes `lge/<PID>_lge.nii.gz` + `_lge_offset.json`; a MAG with min 0 gets offset 1, removed exactly by unshift).
-- `python lge_offset.py unshift <ROOT>/<PID>` after `apply`, before `zero` (lge arm only).
+- `python lge_offset.py unshift <ROOT>/<PID>` after `apply`, before `zero` (lge result only).

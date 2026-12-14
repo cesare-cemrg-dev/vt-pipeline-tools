@@ -195,7 +195,7 @@ if want train; then
   t0=$(date +%s)
   run train bivbuilder-scar train --arm both --force
   grep -q '"deterministic": true' "$S/${PID}_scar_run.json" || stop train "run record does not say deterministic"
-  note train "both arms, deterministic GPU, $(( ($(date +%s) - t0) / 60 )) min"
+  note train "lge and seg, deterministic GPU, $(( ($(date +%s) - t0) / 60 )) min"
 fi
 if want apply; then
   run apply bivbuilder-scar apply --arm both --force

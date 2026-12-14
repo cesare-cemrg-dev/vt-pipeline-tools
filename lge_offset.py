@@ -16,7 +16,7 @@ Commands
   shift   SCANNER_LGE  SUBJECT_DIR      AFTER `segment`, before `align`/`mask`
           writes lge/<PID>_lge.nii.gz and lge/<PID>_lge_offset.json
   unshift SUBJECT_DIR                   after `apply`, BEFORE `zero`
-          raw_lge -= offset in scar/<PID>_myo_scar_lge_*.vtk (lge arm only,
+          raw_lge -= offset in scar/<PID>_myo_scar_lge_*.vtk (lge result only,
           not *_lvfield.vtk)
           (after `zero`, the outside nodes would become -offset)
 
@@ -61,7 +61,7 @@ def cmd_unshift(subj: Path) -> None:
     if not meta.exists():
         sys.exit(f"no {meta}: was `shift` run for this subject?")
     offset = json.loads(meta.read_text())["offset"]
-    # lge arm only: the seg arm also has a "raw_lge" field, but it holds
+    # lge result only: the seg result also has a "raw_lge" field, but it holds
     # label values (VentriScar classes), not LGE intensity
     files = [f for f in sorted((subj / "scar").glob(f"{pid}_myo_scar_lge_*.vtk"))
              if not f.name.endswith("_lvfield.vtk")]
