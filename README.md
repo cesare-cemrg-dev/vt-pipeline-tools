@@ -79,17 +79,23 @@ Why no blood pool in the mask: with it, the blood can set the intensity maximum 
 For data that must stay on one machine (e.g. a laptop): no server, no sync.
 
 ```
-run_local_batch.sh -r ROOT -l LIST [--intake-only] [--serial]
+run_local_batch.sh -r ROOT -l LIST [--intake-only] [--serial] [--frame N]
 ```
 
 - `ROOT`: work folder with `config.yaml` and `config/` (copy them from an existing root, then set this
   machine's tool paths with `bivbuilder config set -r ROOT segtools_dir|m3d_dir|meshtool_dir|cardioscar_dir ...`
   and check with `bivbuilder config validate -r ROOT`).
-- `LIST`: tab-separated, one patient per line, `PID  SAX  2CH  4CH  [LGE]` (paths to `.nii.gz`; spaces in
-  paths are fine, tabs are not; `#` = comment). Without LGE only arm 1 runs.
+- `LIST`: tab-separated, one patient per line, `PID  SAX  2CH  4CH  [LGE]`; each entry is a `.nii.gz` file
+  or a **folder holding one DICOM series** (spaces in paths are fine, tabs are not; `#` = comment).
+  Without LGE only arm 1 runs.
+- DICOM entries are converted by `dicom_to_nii.py` (dcm2niix): cines are cut to one frame (`--frame N`,
+  default 0 = earliest trigger time, normally end-diastole; the Stanford inputs are frame 0), the LGE must be
+  3D. A folder with more than one series, Secondary Capture images, or several dcm2niix outputs stops that
+  patient. `dicom_series.py PATIENT_DICOM_DIR` lists the series (folder, description, files, slice positions,
+  frames, type) to fill in the list; it reads headers only, no pixels and no patient fields.
 - Intake: every input is copied into ROOT (cine -> `<PID>/anatomy/CINE_image_*`, LGE ->
-  `lge_src/<PID>_lge_scanner.nii.gz`) and compared byte by byte; `ROOT/intake.tsv` keeps the source paths
-  and md5 sums. After `intake done` the source files are no longer needed and can be deleted.
+  `lge_src/<PID>_lge_scanner.nii.gz`) and compared byte by byte (DICOM: converted); `ROOT/intake.tsv` keeps
+  the source paths and md5 sums (DICOM folder: md5 of its files' md5 list). After `intake done` the source files are no longer needed and can be deleted.
   `--intake-only` stops there.
 - Then per patient: `run_anatomy.sh`, then `run_scar.sh --lge-file` in the background while arm 1 of the next
   patient runs (one arm 2 at a time; `--serial`: one arm at a time). An arm that already finished is skipped,
@@ -98,6 +104,11 @@ run_local_batch.sh -r ROOT -l LIST [--intake-only] [--serial]
 
 Laptop test (RTX 3070, 4 cores, 15 GB; 03295 + 032e1, both arms, 2026-12-14): 37 min in all
 (03295 arm 1 14.9 min, arm 2 8.7 min; 032e1 arm 1 11.6 min, arm 2 10.8 min); largest process 3.2 GB.
+
+DICOM route tested (2026-12-14) on Siemens MAGNETOM Sola exports of an atrial study (DICOMDIR/PACS layout and
+3D Slicer `seriesNNNN` layout): LAX cines (1 slice, 22-25 frames), 3D LGE (1.3 mm), a 2D SAX LGE stack;
+every sampled DICOM pixel at the same physical point in the NIfTI with the same value; frame 0 = earliest
+trigger time. Not tested: a SAX cine stack (not in that data) and the arms on converted data.
 
 ## Single tools
 

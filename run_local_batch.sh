@@ -2,15 +2,19 @@
 # Both arms (anatomy, then scar) for a few patients, all on this machine:
 # no server, no sync. Made for "copy ~10 cases in, process, delete the sources".
 #
-# Usage: run_local_batch.sh -r ROOT -l LIST [--intake-only] [--serial]
+# Usage: run_local_batch.sh -r ROOT -l LIST [--intake-only] [--serial] [--frame N]
 #
 #   ROOT  work folder with config.yaml and config/ (copy them from an existing
 #         root; the tool paths must be this machine's; see Install_instructions.md)
 #   LIST  tab-separated, one patient per line ('#' = comment):
 #           PID <TAB> SAX <TAB> 2CH <TAB> 4CH [<TAB> LGE]
-#         paths to .nii.gz files (spaces in paths are fine; tabs are not).
+#         each entry: a .nii.gz file, or a folder holding ONE DICOM series
+#         (converted with dicom_to_nii.py / dcm2niix; cines cut to one frame).
+#         Spaces in paths are fine; tabs are not.
 #         Without LGE only arm 1 runs.
 #   --intake-only  copy and check the inputs, then stop
+#   --frame N      cine frame to use for DICOM cines (default 0 = earliest
+#                  trigger time, normally end-diastole)
 #   --serial       one arm at a time (default: arm 2 of a patient runs while
 #                  arm 1 of the next patient runs)
 #
@@ -30,14 +34,15 @@
 # this batch again.
 set -uo pipefail
 T="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT=""; LIST=""; INTAKE_ONLY=""; SERIAL=""
+ROOT=""; LIST=""; INTAKE_ONLY=""; SERIAL=""; FRAME=0
 while [ $# -gt 0 ]; do
   case $1 in
     -r) ROOT=$2; shift 2;;
     -l) LIST=$2; shift 2;;
     --intake-only) INTAKE_ONLY=1; shift;;
     --serial) SERIAL=1; shift;;
-    -h|--help) sed -n '2,30p' "$0"; exit 0;;
+    --frame) FRAME=$2; shift 2;;
+    -h|--help) sed -n '2,34p' "$0"; exit 0;;
     *) echo "unknown option $1"; exit 2;;
   esac
 done
@@ -46,26 +51,39 @@ ROOT=$(cd "$ROOT" && pwd)
 [ -f "$ROOT/config.yaml" ] && [ -d "$ROOT/config" ] ||
   { echo "no $ROOT/config.yaml or config/: copy them from an existing root first"; exit 2; }
 mkdir -p "$ROOT/batch_logs" "$ROOT/lge_src"
+# the cemrg-bivbuilder env (python for the DICOM conversion), as in run_anatomy.sh
+ENV_BIN="${BIVBUILDER_ENV:-/home/cc14/Libraries/anaconda3/envs/cemrg-bivbuilder}/bin"
+[ -x "$ENV_BIN/python" ] && export PATH="$ENV_BIN:$PATH"
 
 # ----------------------------------------------------------------- intake
 PIDS=(); HAS_LGE=(); bad=0
-copy() {   # src dst: copy unless identical, then compare
+copy() {   # src dst kind: a .nii.gz is copied (unless identical) and compared;
+           # a DICOM series folder is converted (dicom_to_nii.py, kind cine|lge)
+  if [ -d "$1" ]; then
+    out=$(python "$T/dicom_to_nii.py" "$1" "$2" --kind "$3" --frame "$FRAME" 2>&1) ||
+      { echo "  DICOM CONVERSION FAILED: $1: $(echo "$out" | tail -1)"; return 1; }
+    echo "    $out"; return 0
+  fi
   [ -f "$1" ] || { echo "  MISSING $1"; return 1; }
-  case $1 in *.nii.gz) ;; *) echo "  NOT .nii.gz: $1"; return 1;; esac
+  case $1 in *.nii.gz) ;; *) echo "  NOT .nii.gz or a DICOM series folder: $1"; return 1;; esac
   cmp -s "$1" "$2" || cp "$1" "$2" || return 1
   cmp -s "$1" "$2" || { echo "  COPY DIFFERS: $2"; return 1; }
+}
+srcsum() {   # md5 of a file, or of the sorted md5 list of a DICOM folder's files
+  if [ -d "$1" ]; then find "$1" -type f -exec md5sum {} + | cut -d' ' -f1 | sort | md5sum | cut -d' ' -f1
+  else md5sum < "$1" | cut -d' ' -f1; fi
 }
 echo "$(date '+%F %T') intake from $LIST"
 while IFS=$'\t' read -r pid sax ch2 ch4 lge _; do
   case $pid in ''|\#*) continue;; esac
   A="$ROOT/$pid/anatomy"; mkdir -p "$A"; ok=1
-  copy "$sax" "$A/CINE_image_SAX.nii.gz" || ok=0
-  copy "$ch2" "$A/CINE_image_CH2.nii.gz" || ok=0
-  copy "$ch4" "$A/CINE_image_CH4.nii.gz" || ok=0
-  if [ -n "${lge:-}" ]; then copy "$lge" "$ROOT/lge_src/${pid}_lge_scanner.nii.gz" || ok=0; fi
+  copy "$sax" "$A/CINE_image_SAX.nii.gz" cine || ok=0
+  copy "$ch2" "$A/CINE_image_CH2.nii.gz" cine || ok=0
+  copy "$ch4" "$A/CINE_image_CH4.nii.gz" cine || ok=0
+  if [ -n "${lge:-}" ]; then copy "$lge" "$ROOT/lge_src/${pid}_lge_scanner.nii.gz" lge || ok=0; fi
   if [ $ok -eq 1 ]; then
     for f in "$sax" "$ch2" "$ch4" ${lge:+"$lge"}; do
-      printf '%s\t%s\t%s\t%s\n' "$(date '+%F %T')" "$pid" "$(md5sum < "$f" | cut -d' ' -f1)" "$f"
+      printf '%s\t%s\t%s\t%s\n' "$(date '+%F %T')" "$pid" "$(srcsum "$f")" "$([ -d "$f" ] && echo "dicom:$f (frame $FRAME for cines)" || echo "$f")"
     done >> "$ROOT/intake.tsv"
     PIDS+=("$pid"); HAS_LGE+=("${lge:+1}")
     echo "  $pid ok${lge:+ (with LGE)}"
