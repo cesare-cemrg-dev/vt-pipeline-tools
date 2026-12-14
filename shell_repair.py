@@ -74,7 +74,7 @@ def closing_fill(heart, max_vox):
     up to max_vox) that removes all tunnels of `heart`; and that radius."""
     for rv in range(1, max_vox + 1):
         pad = rv + 1
-        c = ndi.binary_closing(np.pad(heart, pad), ndi.iterate_structure(FACE, rv))[pad:-pad, pad:-pad, pad:-pad]
+        c = ndi.binary_closing(np.pad(heart, pad), FACE, iterations=rv)[pad:-pad, pad:-pad, pad:-pad]
         if tunnels_of(c) == 0:
             break
     return c & ~heart, rv, tunnels_of(c) == 0
@@ -201,7 +201,9 @@ def main():
             done = False
             for rv in range(1, int(np.ceil(a.cap / sp.min())) + 1):
                 pad = rv + 1
-                o = ndi.binary_opening(np.pad(heart, pad), ndi.iterate_structure(FACE, rv))[pad:-pad, pad:-pad, pad:-pad]
+                # rv iterations with FACE = one pass with the radius-rv diamond (iterate_structure(FACE, rv)),
+                # same result, much faster
+                o = ndi.binary_opening(np.pad(heart, pad), FACE, iterations=rv)[pad:-pad, pad:-pad, pad:-pad]
                 cut = heart & ~o & ndi.binary_dilation(C, FACE, iterations=rv + 2)
                 trial = arr.copy()
                 trial[cut] = 0
