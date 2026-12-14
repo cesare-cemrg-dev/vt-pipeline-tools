@@ -57,7 +57,7 @@ the cemrg-bivbuilder fork); the script stops otherwise.
 | Step | What runs | Stops when |
 |---|---|---|
 | stage | copies the patient from the server (no heart mesh, no smooth images) and the LGE of the session plan (or `--lge`, relative to `complete/01_data_stanford`) | no LGE |
-| flip | `check_lge_flip.py` | suggested `flip_lge` False (check by eye; every hand-set value in the cohort is true) |
+| flip | `check_lge_flip.py`: header rule (`flip_lge = flip_sax` when the LGE and cine SAX slices are parallel within 10 degrees and stacked the same way) + picture check (clear when the contrast gap >= 0.10 and the larger contrast >= 0.20). Goes on with the header rule when the picture agrees or is undecided | header rule does not apply, or a clear picture disagrees (check by eye) |
 | segment | `bivbuilder-scar segment` (VentriScar) on the scanner LGE, `flip_lge` false | no `_lge_seg` |
 | shift | `lge_offset.py shift` (PSIR safe), then `flip_lge` from the flip step | |
 | align, mask, prepare, train, apply | `bivbuilder-scar ... --arm both`; mask always `--no-include-bloodpool` | any non-zero exit; train: run record not deterministic |
@@ -119,7 +119,7 @@ Laptop test (RTX 3070, 4 cores, 15 GB; 03295 + 032e1, both arms, 2026-12-14): 37
 Labels assumed: native refine scheme (1 LV_BP, 2 LV_myo, 3 RV_BP, 103 RV_myo, 201-204 valves).
 
 ## check_lge_flip.py
-Decides `flip_lge`. Puts the cine-based LV contours (refined seg) on every LGE slice, as-is and slice-reversed, and gives a blood-vs-wall contrast score for each. Trust the picture more than the score.
+Decides `flip_lge`. Puts the cine-based LV contours (refined seg) on every LGE slice, as-is and slice-reversed, and gives a blood-vs-wall contrast score for each. Trust the picture more than the score. Also prints the header rule (`-> header rule flip_lge: True|False|none`). The rule assumes the cine and LGE went through the same DICOM-to-NIfTI conversion; it held for all 48 Stanford cases (7 had an undecided picture because cine and LGE did not match well). Check the first cases of a new cohort by eye.
 `python check_lge_flip.py <ROOT>/<PID> out.png`
 
 ## lge_offset.py

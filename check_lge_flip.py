@@ -10,6 +10,15 @@ LV myocardium, divided by the LGE std. Healthy myocardium is nulled (dark) in
 LGE and blood is brighter, so the right version gives the larger score.
 The PNG shows every LGE slice with the LV contours on top (both versions).
 
+Header rule (needs no image match): if the LGE slices are parallel to the cine
+SAX slices (within 10 degrees) and stacked in the same direction, the LGE
+needs the same flip as the SAX: flip_lge = flip_sax (from subject.yaml, set in
+arm 1 by check_sax_flip.py from image content). Assumption: both series went
+through the same DICOM-to-NIfTI conversion, so a reversed slice order affects
+both. Held for all 48 Stanford cases (all flip_sax = flip_lge = true; the
+picture check was undecided for 7 of them because cine and LGE did not match
+well). Otherwise the rule gives "none" (eye check).
+
 Usage: check_lge_flip.py SUBJECT_DIR OUT.png
 """
 import sys
@@ -46,6 +55,31 @@ for flip in (False, True):
     rows.append((flip, arr, lab))
     print(f"flip_lge={str(flip):5s}  blood-minus-myo contrast = {scores[flip]:5.2f}")
 print("-> suggested flip_lge:", max(scores, key=scores.get))
+
+
+def header_rule():
+    import re
+    sax_path = d / "anatomy" / "CINE_image_SAX.nii.gz"
+    y = d / "subject.yaml"
+    if not sax_path.exists() or not y.exists():
+        return "none", "no CINE_image_SAX or subject.yaml"
+    m = re.search(r"^flip_sax:\s*(\S+)", y.read_text(), re.M)
+    if not m:
+        return "none", "no flip_sax in subject.yaml"
+    sax = sitk.ReadImage(str(sax_path))
+    nl = np.array(lge.GetDirection()).reshape(3, 3)[:, 2]
+    ns = np.array(sax.GetDirection()).reshape(3, 3)[:, 2]
+    dot = float(nl @ ns / np.linalg.norm(nl) / np.linalg.norm(ns))
+    ang = float(np.degrees(np.arccos(min(1.0, abs(dot)))))
+    info = f"LGE vs SAX slice normals: angle {ang:.1f} deg, {'same' if dot > 0 else 'opposite'} direction; flip_sax {m.group(1)}"
+    if ang > 10 or dot <= 0:
+        return "none", info
+    return ("True" if m.group(1).lower() == "true" else "False"), info
+
+
+rule, info = header_rule()
+print("header:", info)
+print("-> header rule flip_lge:", rule)
 
 n = rows[0][1].shape[0]
 fig, ax = plt.subplots(2, n, figsize=(2.2 * n, 5))

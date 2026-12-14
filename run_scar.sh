@@ -17,8 +17,11 @@
 #   stage    copy the patient from SERVER_RUNS (no heart_mesh, no smooth images)
 #            and the scanner LGE named in the session plan from SERVER_SRC;
 #            local mode: copy --lge-file to ROOT/lge_src only
-#   flip     check_lge_flip.py; flip_lge True goes on, False stops for an eye
-#            check (every flip_lge set by hand in this cohort so far is true)
+#   flip     check_lge_flip.py: header rule (flip_lge = flip_sax when LGE and
+#            SAX slices are parallel and in the same order) + picture check.
+#            Goes on with the header rule when the picture agrees or is
+#            undecided; stops for an eye check when the rule does not apply
+#            or a clear picture disagrees
 #   segment  VentriScar on the scanner LGE (flip_lge false while it runs)
 #   shift    lge_offset.py shift (PSIR safe), then flip_lge from the flip step
 #   mask     always without the blood pool (tested 2026-12-09: with it, the
@@ -125,11 +128,21 @@ if want flip; then
   cp "$SCANNER" "$D/lge/${PID}_lge.nii.gz"         # the check reads the scanner image
   out=$(python "$T/check_lge_flip.py" "$D" "$S/check_lge_flip.png" 2>&1); echo "$out"
   sug=$(echo "$out" | sed -n 's/^-> suggested flip_lge: //p')
+  rule=$(echo "$out" | sed -n 's/^-> header rule flip_lge: //p')
   sc=$(echo "$out" | grep -oE "contrast = +[-0-9.na]+" | awk '{print $NF}' | paste -sd/)
-  [ -n "$sug" ] || stop flip "check_lge_flip failed"
-  [ "$sug" = "True" ] || stop flip "CHECK BY EYE: suggested flip_lge False (contrast False/True $sc); look at $S/check_lge_flip.png, then write flip_lge_decided: true|false into $D/subject.yaml and go on with --from segment"
-  sed -i '/^flip_lge_decided:/d' "$D/subject.yaml"; echo "flip_lge_decided: true" >> "$D/subject.yaml"
-  note flip "flip_lge true (contrast False/True $sc)"
+  [ -n "$sug" ] && [ -n "$rule" ] || stop flip "check_lge_flip failed"
+  # picture check clear: contrast gap >= 0.10 and the larger contrast >= 0.20
+  clear=$(echo "$sc" | awk -F/ '{d=$1-$2; if (d<0) d=-d; m=($1>$2)?$1:$2; print (d>=0.10 && m>=0.20) ? 1 : 0}')
+  eye="look at $S/check_lge_flip.png, then write flip_lge_decided: true|false into $D/subject.yaml and go on with --from segment"
+  if [ "$rule" = none ]; then
+    stop flip "CHECK BY EYE: header rule does not apply ($(echo "$out" | sed -n 's/^header: //p')); picture suggests $sug (contrast False/True $sc); $eye"
+  elif [ "$clear" = 1 ] && [ "$sug" != "$rule" ]; then
+    stop flip "CHECK BY EYE: picture ($sug, contrast False/True $sc) and header rule ($rule) disagree; $eye"
+  fi
+  dec=$(echo "$rule" | tr 'A-Z' 'a-z')
+  sed -i '/^flip_lge_decided:/d' "$D/subject.yaml"; echo "flip_lge_decided: $dec" >> "$D/subject.yaml"
+  if [ "$clear" = 1 ]; then how="picture and header rule agree"; else how="header rule; picture undecided"; fi
+  note flip "flip_lge $dec ($how; contrast False/True $sc)"
 fi
 
 # ---------------------------------------------------------------- segment
