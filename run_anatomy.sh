@@ -101,6 +101,7 @@ if want segment; then
   rm -f "${A:?}/${PID:?}_whole_heart_segmentation.nii.gz"
   B bivbuilder-anatomy segment --force > "$A/segment_output.txt"
   grep -E "segment done|device" "$A/segment_output.txt" | tail -2
+  cf=$(python "$T/cardioform_check.py" "$A" "$PID" 2>&1 | tail -1); echo "$cf"
   if [ ! -f "$A/${PID}_whole_heart_segmentation.nii.gz" ]; then
     grep -vE '^\s+File |^\s{4}' "$A/segment_output.txt" | tail -25
     labs=$(python - "$A" "$PID" <<'PY'
@@ -116,10 +117,10 @@ PY
 )
     echo "2D segmentations: $labs"
     why=""; grep -q "plane_geom\[3\]" "$A/segment_output.txt" && why=" (CardioForm needs 4 structures in the 2CH view)"
-    stop segment "CardioForm failed$why; 2D segmentations: $labs; output in $A/segment_output.txt"
+    stop segment "CardioForm failed$why; 2D segmentations: $labs; $cf; output in $A/segment_output.txt"
   fi
   rm -f "${A:?}/${PID:?}_whole_heart_segmentation_cardioform.nii.gz"   # old gap backup
-  note segment "done"
+  case $cf in *"OUT OF RANGE"*) note segment "done; ${cf#cardioform volumes: }";; *) note segment "done";; esac
 fi
 
 # ----------------------------------------------------------------- labels
