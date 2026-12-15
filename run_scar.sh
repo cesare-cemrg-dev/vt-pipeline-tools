@@ -22,7 +22,8 @@
 #            Goes on with the header rule when the picture agrees or is
 #            undecided; stops for an eye check when the rule does not apply
 #            or a clear picture disagrees
-#   segment  VentriScar on the scanner LGE (flip_lge false while it runs)
+#   segment  VentriScar on the scanner LGE (flip_lge false while it runs); then
+#            ring_check.py: stop if its LV ring is > RING_MAX (1.3) x the cine LV
 #   shift    lge_offset.py shift (PSIR safe), then flip_lge from the flip step
 #   mask     always without the blood pool (tested 2026-12-09: with it, the
 #            blood can set the intensity maximum and compress the wall values)
@@ -156,6 +157,14 @@ if want segment; then
   [ "$rc" -eq 0 ] || stop segment "VentriScar failed, exit $rc (see $D/scar/segment_output.txt)"
   [ -f "$D/lge/${PID}_lge_seg.nii.gz" ] || stop segment "no ${PID}_lge_seg.nii.gz"
   note segment "done"
+  # VentriScar LV ring vs CardioForm's on the cine (0331f: 1.71, normal 0.9-1.15).
+  # RING_MAX=0 skips it, e.g. after a check by eye.
+  if [ "${RING_MAX:-1.3}" != 0 ] && [ -f "$D/anatomy/${PID}_2D_seg_sax.nii.gz" ]; then
+    out=$(python "$T/ring_check.py" "$D/lge/${PID}_lge_seg.nii.gz" "$D/anatomy/${PID}_2D_seg_sax.nii.gz" --max "${RING_MAX:-1.3}"); rc=$?
+    note ring "${out#ring: }"
+    [ "$rc" -eq 3 ] && stop segment "CHECK BY EYE: VentriScar LV ring much larger than the cine LV ($out); if it is fine: RING_MAX=0 $0 -r $ROOT -p $PID --from segment"
+    [ "$rc" -eq 0 ] || stop segment "ring_check.py failed (exit $rc)"
+  fi
 fi
 
 # ------------------------------------------------------------------ shift
