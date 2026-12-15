@@ -58,11 +58,11 @@ the cemrg-bivbuilder fork); the script stops otherwise.
 |---|---|---|
 | stage | copies the patient from the server (no heart mesh, no smooth images) and the LGE of the session plan (or `--lge`, relative to `complete/01_data_stanford`) | no LGE |
 | flip | `check_lge_flip.py`: header rule (`flip_lge = flip_sax` when the LGE and cine SAX slices are parallel within 10 degrees and stacked the same way) + picture check (clear when the contrast gap >= 0.10 and the larger contrast >= 0.20). Goes on with the header rule when the picture agrees or is undecided | header rule does not apply, or a clear picture disagrees (check by eye) |
-| segment | `bivbuilder-scar segment` (VentriScar) on the scanner LGE, `flip_lge` false | no `_lge_seg` |
+| segment | `bivbuilder-scar segment` (VentriScar) on the scanner LGE, `flip_lge` false; then `ring_check.py`: VentriScar LV ring radius / CardioForm's on the matching cine slices (Stanford: median 1.02, normal up to 1.17; 0331f 1.83, wrong seg) | no `_lge_seg`; ring ratio > `RING_MAX` (1.3): check by eye, then `RING_MAX=0 run_scar.sh ... --from segment` if it is fine |
 | shift | `lge_offset.py shift` (PSIR safe), then `flip_lge` from the flip step | |
 | align, mask, prepare, train, apply | `bivbuilder-scar ... --arm both`; mask always `--no-include-bloodpool` | any non-zero exit; train: run record not deterministic |
 | unshift, zero | `lge_offset.py unshift`, `bivbuilder-scar zero` | |
-| lvonly | `lvonly.py`: `scar/<PID>_myo_scar_lge_masked_lvonly.vtk` = the lge `_lvfield.vtk` with only elemTag 1 (LV) and 2 (RV); valve elements (tags 3-6) removed. Same as ParaView Threshold on elemTag 1..2 (identical on AJR5d03319) | output missing |
+| lvonly | `lvonly.py`: `scar/<PID>_myo_scar_lge_masked_lvonly.vtk` = the lge `_lvfield.vtk` with only elemTag 1 (LV) and 2 (RV); valve elements (tags 3-6) removed. Tag 2 is zero (see below). Same as ParaView Threshold on elemTag 1..2 (identical on AJR5d03319) | output missing |
 | sync | `lge/`, `scar/`, `subject.yaml`, aligned mesh, logs back to the server (checksum check); local folder deleted unless `--keep` | copy differs |
 
 Time per patient on the RTX A2000, deterministic (batch of 2026-12-11): `lge` model about 16 min, `seg` model
@@ -73,6 +73,18 @@ about 0.93 between runs (`lge` result; CUDA `scatter_add` uses atomics); determi
 CPU and GPU runs still differ (about 0.88): the `lge` result is sensitive to small numerical changes.
 Why no blood pool in the mask: with it, the blood can set the intensity maximum and compress the wall values
 (032e1: maximum 281 with, 218 without).
+
+### Using the scar maps (simulations)
+
+- Use `scar/<PID>_myo_scar_lge_masked_lvonly.vtk` and select **elemTag 1 only**. Tag 2 (RV) is all zeros
+  (no LGE data there); with tags 1 + 2 a healthy estimate seeds on the zeros and calls most of the LV scar.
+- `scar_probability` is not a probability: it is the LGE intensity rescaled to 0..1 by each case's sampled
+  minimum and maximum. A fixed cut (e.g. 0.5) means different things per case (PSIR cases: far too much scar).
+  A per-case threshold (mean + k SD of healthy tissue) gives the same elements on `scar_probability` and `raw_lge`.
+- ccdaf `tissue_property` (BZ > mean + 2 SD, core > mean + 3 SD): if the automatic healthy estimate keeps
+  about 100% of tag 1 as healthy, it has absorbed the scar (Stanford 032c5, 03338, 0333e: core 0% where
+  VentriScar finds 7-15% scar). Then enter the mean and SD of VentriScar's healthy myocardium (label 2) by hand;
+  values in CASE_NOTES. Do not use those values everywhere: in normal cases they add 3-5 points of scar.
 
 ## Both arms on one machine (local mode): run_local_batch.sh
 
