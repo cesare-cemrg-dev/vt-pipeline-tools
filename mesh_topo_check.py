@@ -4,8 +4,10 @@
 Reports, for the tets whose tag is in --tags:
   * volume pinches: vertices / edges whose incident tets split into more than
     one face-connected group (the solid touches itself only at a point/edge);
-  * boundary surface defects: non-manifold edges (>2 faces), pinch vertices
-    (the face fan around a boundary vertex is not one disk/half-disk);
+  * boundary surface defects: non-manifold edges (>2 faces; surfaces touching
+    along an edge), surface pinch vertices (the triangle fan around a boundary
+    vertex splits into more than one fan: surfaces touching at one point, which
+    the volume check misses when the solid around it is face-connected);
   * per surface component: V, E, F, boundary loops b, Euler characteristic
     chi = V - E + F and genus g = (2 - chi - b) / 2.  Each tunnel through the
     wall adds 1 to g.  A clean shell has g = 0.
@@ -139,6 +141,31 @@ def main():
     bd_edges = ue[ecount == 1]
     print(f"  boundary: F={len(bfaces)}  non-manifold edges={len(nm_edges)}  open edges={len(bd_edges)}")
 
+    # surface pinch vertices: the boundary triangles around a vertex split into
+    # more than one fan (groups joined through edges that contain the vertex).
+    # E.g. two closed surfaces touching at one vertex (chi = 3, genus -0.5);
+    # the solid around it can still be face-connected, so the volume check misses it.
+    v2f = defaultdict(list)
+    for i, tri in enumerate(bfaces):
+        for v in tri:
+            v2f[v].append(i)
+    surf_pinch_v = []
+    for v, fl in v2f.items():
+        # in the fan of v, two triangles are linked if they share an edge (v, w)
+        by_w = defaultdict(list)
+        for i in fl:
+            for w in bfaces[i]:
+                if w != v:
+                    by_w[w].append(i)
+        d = DSU(len(fl))
+        pos = {i: k for k, i in enumerate(fl)}
+        for tris in by_w.values():
+            for i in tris[1:]:
+                d.union(pos[tris[0]], pos[i])
+        if len({d.find(k) for k in range(len(fl))}) > 1:
+            surf_pinch_v.append(v)
+    print(f"  surface pinch vertices (surface fans touch only at a point): {len(surf_pinch_v)}")
+
     # surface components (edge-connected triangles via manifold edges + shared verts)
     sv = np.unique(bfaces)
     dv = DSU(int(sv.max()) + 1)
@@ -166,14 +193,15 @@ def main():
         print(f"    V={V:7d} E={E:8d} F={len(F):8d} loops={b} chi={chi:5d} genus={g:g}")
         genus_ok &= (g == 0 and b == 0)
 
-    if a.save_defects and (pinch_v or len(nm_edges)):
+    if a.save_defects and (pinch_v or surf_pinch_v or len(nm_edges)):
         import pyvista as pv
-        ids = np.unique(np.concatenate([np.array(pinch_v, int), nm_edges.ravel()]))
+        ids = np.unique(np.concatenate([np.array(pinch_v, int), np.array(surf_pinch_v, int),
+                                        nm_edges.ravel()]))
         pv.PolyData(pts[ids]).save(a.save_defects)
         print(f"  defects written: {a.save_defects} ({len(ids)} vertices)")
 
     nsurf = len(np.unique(comp_of_tri))
-    clean = (ncomp == 1 and not pinch_v and not len(nm_edges) and not len(bd_edges)
+    clean = (ncomp == 1 and not pinch_v and not surf_pinch_v and not len(nm_edges) and not len(bd_edges)
              and genus_ok and (a.surfaces is None or nsurf == a.surfaces))
     print("  RESULT: " + ("clean" if clean else "NOT CLEAN"))
     sys.exit(0 if clean else 1)
