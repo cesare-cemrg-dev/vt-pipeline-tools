@@ -8,12 +8,13 @@
 #         root; the tool paths must be this machine's; see Install_instructions.md)
 #   LIST  tab-separated, one patient per line ('#' = comment):
 #           PID <TAB> SAX <TAB> 2CH <TAB> 4CH [<TAB> LGE]
-#         each entry: a .nii.gz file, or a folder holding ONE DICOM series
-#         (converted with dicom_to_nii.py / dcm2niix; cines cut to one frame).
+#         each entry: a .nii.gz file (3D, or a 4D cine: cut to one frame), or a
+#         folder holding ONE DICOM series (converted with dicom_to_nii.py /
+#         dcm2niix; cines cut to one frame).
 #         Spaces in paths are fine; tabs are not.
 #         Without LGE only arm 1 runs.
 #   --intake-only  copy and check the inputs, then stop
-#   --frame N      cine frame to use for DICOM cines (default 0 = earliest
+#   --frame N      cine frame to use for DICOM and 4D NIfTI cines (default 0 = earliest
 #                  trigger time, normally end-diastole)
 #   --serial       one arm at a time (default: arm 2 of a patient runs while
 #                  arm 1 of the next patient runs)
@@ -66,8 +67,11 @@ copy() {   # src dst kind: a .nii.gz is copied (unless identical) and compared;
   fi
   [ -f "$1" ] || { echo "  MISSING $1"; return 1; }
   case $1 in *.nii.gz) ;; *) echo "  NOT .nii.gz or a DICOM series folder: $1"; return 1;; esac
-  cmp -s "$1" "$2" || cp "$1" "$2" || return 1
-  cmp -s "$1" "$2" || { echo "  COPY DIFFERS: $2"; return 1; }
+  cmp -s "$1" "$2" && return 0
+  out=$(python "$T/nii_frame.py" "$1" "$2" --kind "$3" --frame "$FRAME" 2>&1) ||
+    { echo "  BAD NIFTI: $1: $(echo "$out" | tail -1)"; return 1; }
+  if [ -n "$out" ]; then echo "    $out"      # 4D cine, cut to one frame
+  else cmp -s "$1" "$2" || { echo "  COPY DIFFERS: $2"; return 1; }; fi
 }
 srcsum() {   # md5 of a file, or of the sorted md5 list of a DICOM folder's files
   if [ -d "$1" ]; then find "$1" -type f -exec md5sum {} + | cut -d' ' -f1 | sort | md5sum | cut -d' ' -f1

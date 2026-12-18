@@ -208,7 +208,9 @@ if want train; then
 fi
 if want apply; then
   run apply bivbuilder-scar apply --arm both --force
-  note apply "done"
+  out=$(python "$T/field_check.py" "$D" 2>&1); rc=$?; echo "$out"
+  [ $rc -eq 0 ] || stop apply "field_check: $(echo "$out" | tr '\n' ';')"
+  note apply "done; $(echo "$out" | paste -sd ';')"
 fi
 if want unshift; then
   head_ unshift
