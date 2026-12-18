@@ -112,6 +112,8 @@ run_local_batch.sh -r ROOT -l LIST [--intake-only] [--serial] [--frame N]
 - Then per patient: `run_anatomy.sh`, then `run_scar.sh --lge-file` in the background while arm 1 of the next
   patient runs (one arm 2 at a time; `--serial`: one arm at a time). An arm that already finished is skipped,
   so the same command resumes after a stop or a fix. A stopped patient does not stop the others.
+- `ROOT/LOCAL_ONLY` (made by this script) marks the root as local: `run_scar.sh` then never copies from or to the
+  server, also when a stopped case is resumed by hand. Do not delete it.
 - Logs: `ROOT/batch_logs/<PID>_arm1.txt`, `_arm2.txt`; status table: `ROOT/local_status.txt`.
 
 Laptop test (RTX 3070, 4 cores, 15 GB; 03295 + 032e1, both arms, 2026-12-14): 37 min in all

@@ -71,8 +71,14 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$ROOT" ] && [ -n "$PID" ] || { echo "need -r ROOT -p PID"; exit 2; }
 [ -n "$LGE_FILE" ] && [ -n "$LGE_REL" ] && { echo "use --lge or --lge-file, not both"; exit 2; }
-[ -n "$TO" ] || { [ -n "$LGE_FILE" ] && TO=lvonly || TO=sync; }
 ROOT=$(cd "$ROOT" && pwd)
+# Local-only root (file ROOT/LOCAL_ONLY, made by run_local_batch.sh): nothing is
+# read from or copied to the server, also when a stopped case is resumed.
+if [ -e "$ROOT/LOCAL_ONLY" ]; then
+  [ -z "$LGE_REL" ] || { echo "ROOT is local only (LOCAL_ONLY): use --lge-file, not --lge"; exit 2; }
+  [ -n "$LGE_FILE" ] || LGE_FILE="$ROOT/lge_src/${PID}_lge_scanner.nii.gz"
+fi
+[ -n "$TO" ] || { [ -n "$LGE_FILE" ] && TO=lvonly || TO=sync; }
 D="$ROOT/$PID"; S="$D/scar"; mkdir -p "$S"
 LOG="$S/pipeline_log.txt"; SUM="$S/pipeline_summary.txt"
 SCANNER="$ROOT/lge_src/${PID}_lge_scanner.nii.gz"
@@ -85,7 +91,7 @@ want() { local i; i=$(idx "$1"); [ "$i" -ge "$I_FROM" ] && [ "$i" -le "$I_TO" ];
 q() { grep -v '^\[cemrg_bivbuilder.config\]'; }
 B() { "$@" -r "$ROOT" -p "$PID" 2>&1 | q; return "${PIPESTATUS[0]}"; }
 note() { echo "$1: $2" >> "$SUM"; echo ">>> $1: $2"; }
-stop() { note "$1" "STOP: $2"; echo "!!! [$PID] stopped at '$1': $2"; echo "    fix it, then: $0 -r $ROOT -p $PID --from $1"; exit 1; }
+stop() { note "$1" "STOP: $2"; echo "!!! [$PID] stopped at '$1': $2"; echo "    fix it, then: $0 -r $ROOT -p $PID${LGE_FILE:+ --lge-file \"$LGE_FILE\"} --from $1"; exit 1; }
 head_() { echo; echo "=== [$PID] $1   $(date '+%F %T')"; }
 setflip() { sed -i -E "s/^flip_lge: .*/flip_lge: $1/" "$D/subject.yaml"; grep -q "^flip_lge: $1" "$D/subject.yaml" || echo "flip_lge: $1" >> "$D/subject.yaml"; }
 cfg() { bivbuilder config get "$1" -r "$ROOT" 2>/dev/null | q | tail -1 | awk '{print $NF}'; }

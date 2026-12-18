@@ -56,6 +56,8 @@ mkdir -p "$ROOT/batch_logs" "$ROOT/lge_src"
 ENV_BIN="${BIVBUILDER_ENV:-/home/cc14/Libraries/anaconda3/envs/cemrg-bivbuilder}/bin"
 [ -x "$ENV_BIN/python" ] && export PATH="$ENV_BIN:$PATH"
 
+touch "$ROOT/LOCAL_ONLY"   # run_scar.sh: never copy from or to the server
+
 # ----------------------------------------------------------------- intake
 PIDS=(); HAS_LGE=(); bad=0
 copy() {   # src dst kind: a .nii.gz is copied (unless identical) and compared;
